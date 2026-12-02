@@ -6,12 +6,17 @@ import CoreImage
 // MARK: - Model
 
 enum AnnoTool: String, CaseIterable, Identifiable {
-    case arrow, line, rect, ellipse, highlight, freehand, text, step, redact, pixelate, crop
+    case select, arrow, rect, text, highlight, redact, step, crop, line, ellipse, freehand, pixelate
 
     var id: String { rawValue }
 
+    /// The toolbar's segmented control, left to right; the rest live under More Tools.
+    static let segmented: [AnnoTool] = [.select, .arrow, .rect, .text, .highlight, .redact, .step, .crop]
+    static let more: [AnnoTool] = [.line, .ellipse, .freehand, .pixelate]
+
     var symbol: String {
         switch self {
+        case .select: return "cursorarrow"
         case .arrow: return "arrow.up.right"
         case .line: return "line.diagonal"
         case .rect: return "rectangle"
@@ -26,34 +31,89 @@ enum AnnoTool: String, CaseIterable, Identifiable {
         }
     }
 
-    var label: String {
+    var name: String {
         switch self {
+        case .select: return "Select"
         case .arrow: return "Arrow"
         case .line: return "Line"
         case .rect: return "Rectangle"
         case .ellipse: return "Ellipse"
-        case .highlight: return "Highlighter"
+        case .highlight: return "Highlight"
         case .freehand: return "Draw"
         case .text: return "Text"
-        case .step: return "Step Number"
+        case .step: return "Step"
         case .redact: return "Redact"
-        case .pixelate: return "Pixelate (Pro)"
+        case .pixelate: return "Pixelate"
         case .crop: return "Crop"
         }
     }
 
+    /// Typed with no modifiers while the editor is key.
+    var key: String {
+        switch self {
+        case .select: return "v"
+        case .arrow: return "a"
+        case .line: return "l"
+        case .rect: return "r"
+        case .ellipse: return "o"
+        case .highlight: return "h"
+        case .freehand: return "p"
+        case .text: return "t"
+        case .step: return "n"
+        case .redact: return "b"
+        case .pixelate: return "x"
+        case .crop: return "c"
+        }
+    }
+
     var isProFeature: Bool { self == .pixelate }
+
+    /// Bars are always black and pixelation has no colour, so Color and Stroke leave them alone.
+    var isStyled: Bool { self != .redact && self != .pixelate }
+}
+
+/// A drag point on the selection: eight around a box, one at each end of a line.
+enum Handle {
+    case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left, start, end
+
+    static let box: [Handle] = [.topLeft, .top, .topRight, .right, .bottomRight, .bottom, .bottomLeft, .left]
+
+    /// Where a box handle sits, as a fraction of the box's width and height.
+    private var unit: CGPoint {
+        switch self {
+        case .topLeft: return CGPoint(x: 0, y: 0)
+        case .top: return CGPoint(x: 0.5, y: 0)
+        case .topRight: return CGPoint(x: 1, y: 0)
+        case .right: return CGPoint(x: 1, y: 0.5)
+        case .bottomRight: return CGPoint(x: 1, y: 1)
+        case .bottom: return CGPoint(x: 0.5, y: 1)
+        case .bottomLeft: return CGPoint(x: 0, y: 1)
+        case .left: return CGPoint(x: 0, y: 0.5)
+        case .start, .end: return CGPoint(x: 0.5, y: 0.5)
+        }
+    }
+
+    func position(on r: CGRect) -> CGPoint {
+        CGPoint(x: r.minX + unit.x * r.width, y: r.minY + unit.y * r.height)
+    }
+
+    /// `r` with this handle's edges moved to `p`. Dragging past the opposite edge flips the box.
+    func resize(_ r: CGRect, to p: CGPoint) -> CGRect {
+        let x0 = unit.x == 0 ? p.x : r.minX, x1 = unit.x == 1 ? p.x : r.maxX
+        let y0 = unit.y == 0 ? p.y : r.minY, y1 = unit.y == 1 ? p.y : r.maxY
+        return CGRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0))
+    }
 }
 
 /// One drawn element. Coordinates are in image point space, top-left origin
 /// (matching SwiftUI), converted to bottom-left only at final AppKit render.
-struct Annotation: Identifiable {
+struct Annotation: Identifiable, Equatable {
     let id = UUID()
     var tool: AnnoTool
     var start: CGPoint
     var end: CGPoint
     var points: [CGPoint] = []
-    var color: Color = .red
+    var color: NSColor = .systemRed
     var lineWidth: CGFloat = 4
     var text: String = ""
     var number: Int = 0
@@ -66,6 +126,106 @@ struct Annotation: Identifiable {
             height: abs(end.y - start.y)
         )
     }
+
+    var fontSize: CGFloat { max(14, lineWidth * 6) }
+    var stepRadius: CGFloat { 12 + lineWidth * 2 }
+
+    /// The text as drawn, measured, with its top-left at `start`.
+    var textBounds: CGRect {
+        let size = NSAttributedString(string: text, attributes: [.font: NSFont.boldSystemFont(ofSize: fontSize)]).size()
+        return CGRect(origin: start, size: size)
+    }
+
+    /// What the selection outline wraps.
+    var bounds: CGRect {
+        switch tool {
+        case .text:
+            return textBounds
+        case .step:
+            return CGRect(x: start.x - stepRadius, y: start.y - stepRadius, width: stepRadius * 2, height: stepRadius * 2)
+        case .freehand, .highlight:
+            let half = (tool == .highlight ? lineWidth * 5 : lineWidth) / 2
+            let xs = points.map(\.x), ys = points.map(\.y)
+            let minX = xs.min() ?? start.x, minY = ys.min() ?? start.y
+            return CGRect(x: minX, y: minY, width: (xs.max() ?? minX) - minX, height: (ys.max() ?? minY) - minY)
+                .insetBy(dx: -half, dy: -half)
+        default:
+            return rect
+        }
+    }
+
+    /// Box tools get 8 handles, line and arrow 2; text, steps and drawings only move.
+    var handles: [Handle] {
+        switch tool {
+        case .rect, .ellipse, .redact, .pixelate: return Handle.box
+        case .line, .arrow: return [.start, .end]
+        default: return []
+        }
+    }
+
+    func position(of handle: Handle) -> CGPoint {
+        switch handle {
+        case .start: return start
+        case .end: return end
+        default: return handle.position(on: rect)
+        }
+    }
+
+    func handle(at p: CGPoint, slop: CGFloat = 6) -> Handle? {
+        handles.first { position(of: $0).distance(to: p) <= slop }
+    }
+
+    /// Whether `p` lands on this annotation. `slop` is the 6pt reach, in image points.
+    func contains(_ p: CGPoint, slop: CGFloat = 6) -> Bool {
+        switch tool {
+        case .rect, .ellipse, .redact, .pixelate:
+            return rect.insetBy(dx: -slop, dy: -slop).contains(p)
+        case .line, .arrow:
+            return p.distance(toSegment: start, end) <= max(slop, lineWidth)
+        case .freehand, .highlight:
+            let reach = tool == .highlight ? lineWidth * 2.5 : max(slop, lineWidth)
+            let path = points.count == 1 ? points + points : points
+            return zip(path, path.dropFirst()).contains { p.distance(toSegment: $0, $1) <= reach }
+        case .text:
+            return textBounds.contains(p)
+        case .step:
+            return start.distance(to: p) <= stepRadius
+        case .select, .crop:
+            return false
+        }
+    }
+
+    mutating func move(by dx: CGFloat, _ dy: CGFloat) {
+        start = CGPoint(x: start.x + dx, y: start.y + dy)
+        end = CGPoint(x: end.x + dx, y: end.y + dy)
+        points = points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+    }
+
+    mutating func drag(_ handle: Handle, to p: CGPoint) {
+        switch handle {
+        case .start: start = p
+        case .end: end = p
+        default:
+            let r = handle.resize(rect, to: p)
+            start = r.origin
+            end = CGPoint(x: r.maxX, y: r.maxY)
+        }
+    }
+}
+
+private extension CGPoint {
+    func distance(to p: CGPoint) -> CGFloat { hypot(p.x - x, p.y - y) }
+
+    func distance(toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let length2 = dx * dx + dy * dy
+        let t = length2 == 0 ? 0 : max(0, min(1, ((x - a.x) * dx + (y - a.y) * dy) / length2))
+        return distance(to: CGPoint(x: a.x + t * dx, y: a.y + t * dy))
+    }
+}
+
+private extension CGRect {
+    func scaled(_ s: CGFloat) -> CGRect { CGRect(x: minX * s, y: minY * s, width: width * s, height: height * s) }
 }
 
 struct BackgroundPreset: Identifiable {
@@ -73,13 +233,16 @@ struct BackgroundPreset: Identifiable {
     let name: String
     let colors: [NSColor]
 
-    // Flat brand fills repeat one colour, because NSGradient needs two stops.
     static let all: [BackgroundPreset] = [
-        .init(id: 0, name: "Paper", colors: [Brand.nsPaper, Brand.nsPaper]),
-        .init(id: 1, name: "Ink", colors: [Brand.nsInk, Brand.nsInk]),
-        .init(id: 2, name: "Vermillion", colors: [Brand.nsVermillion, Brand.nsVermillion]),
-        .init(id: 3, name: "Graphite", colors: [NSColor(Brand.graphite), NSColor(Brand.graphite)]),
+        .init(id: 0, name: "Light", colors: [rgb(0xF5F5F7), rgb(0xE5E5EA)]),
+        .init(id: 1, name: "Dark", colors: [rgb(0x3A3A3C), rgb(0x1C1C1E)]),
+        .init(id: 2, name: "Sky", colors: [rgb(0xDCEBFA), rgb(0xB9D5F0)]),
+        .init(id: 3, name: "Sage", colors: [rgb(0xE3EEE5), rgb(0xC4D9C9)]),
     ]
+
+    private static func rgb(_ hex: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
 
     var swiftUIColors: [Color] { colors.map { Color(nsColor: $0) } }
 }
@@ -90,54 +253,365 @@ final class EditorModel: ObservableObject {
     let image: NSImage
     let imageSize: CGSize
     lazy var pixelatedImage: NSImage? = Self.pixelate(image)
-    /// Markup that is not in `url` yet; the window asks before closing over it.
-    var isDirty = false
 
-    @Published var annotations: [Annotation] = [] { didSet { isDirty = true } }
+    @Published var annotations: [Annotation] = []
     @Published var current: Annotation?
     @Published var tool: AnnoTool = .arrow
-    @Published var color: Color = .red
+    /// For new drawing. Color and Stroke also apply them to the selection; selecting copies them back.
+    @Published var color: NSColor = .systemRed
     @Published var lineWidth: CGFloat = 4
     @Published var stepCounter = 1
+    @Published private(set) var selectedID: UUID?
 
-    @Published var beautifyOn = false { didSet { isDirty = true } }
-    @Published var backgroundIndex = 0 { didSet { isDirty = true } }
-    @Published var padding: CGFloat = 56 { didSet { isDirty = true } }
-    @Published var cornerRadius: CGFloat = 14 { didSet { isDirty = true } }
+    @Published var beautifyOn = false
+    @Published var backgroundIndex = 0
+    @Published var padding: CGFloat = 56
+    @Published var cornerRadius: CGFloat = 14
 
     /// Non-destructive crop, applied at render time. nil = full image.
-    @Published var cropRect: CGRect? { didSet { isDirty = true } }
+    @Published var cropRect: CGRect?
 
     // In-progress text annotation being typed.
     @Published var pendingTextAt: CGPoint?
     @Published var textInput = ""
+    /// The text annotation being retyped after a double-click; the canvas hides it meanwhile.
+    @Published private(set) var editingTextID: UUID?
+
+    /// nil = fit to window; otherwise an absolute zoom factor (1 = 100%).
+    @Published var zoomFactor: CGFloat?
+    @Published var fittedScale: CGFloat = 1
+
+    /// Where the index found private info, as padded bar rects in image points.
+    @Published private(set) var privateRects: [CGRect] = []
+    /// The pointer is over Redact N: the canvas shows what it will cover in found-yellow.
+    @Published var previewingPrivate = false
+    /// Bars playing the found → bar motion; the canvas leaves them to the motion until it ends.
+    @Published private(set) var landingBars: [Annotation] = []
+
+    /// The window's, so ⌘Z and ⌘⇧Z reach it; nil when redacting without a window.
+    var undoManager: UndoManager?
+    /// What `url` holds; isDirty compares against it, so undoing back to it clears the dot.
+    @Published private var savedSnapshot: Snapshot?
+    /// The selection a run of color picks applies to, so the run is one undo step.
+    private var colorUndoTarget: UUID?
+
+    private enum Drag {
+        case draw
+        case move(Annotation, from: CGPoint)
+        case resize(Annotation, Handle)
+        case crop(CGRect, Handle)
+    }
+    private var drag: Drag?
+    private var dragBefore: Snapshot?
 
     init?(url: URL) {
         guard let image = NSImage(contentsOf: url), image.size.width > 0 else { return nil }
         self.url = url
         self.image = image
         self.imageSize = image.size
+        savedSnapshot = snapshot
     }
 
     var fontSize: CGFloat { max(14, lineWidth * 6) }
+    var selected: Annotation? { annotations.first { $0.id == selectedID } }
+    private var selectedIndex: Int? { annotations.firstIndex { $0.id == selectedID } }
 
-    func undo() {
-        guard let last = annotations.popLast() else { return }
-        // Undo is LIFO, so a removed step is always the highest number left.
-        if last.tool == .step { stepCounter = last.number }
+    // MARK: Undo
+
+    /// Everything undo restores.
+    struct Snapshot: Equatable {
+        var annotations: [Annotation]
+        var cropRect: CGRect?
+        var beautifyOn: Bool
+        var backgroundIndex: Int
+        var padding: CGFloat
+        var cornerRadius: CGFloat
+        var stepCounter: Int
     }
 
-    func clearAll() {
-        annotations.removeAll()
-        stepCounter = 1
+    var snapshot: Snapshot {
+        get {
+            Snapshot(annotations: annotations, cropRect: cropRect, beautifyOn: beautifyOn, backgroundIndex: backgroundIndex,
+                     padding: padding, cornerRadius: cornerRadius, stepCounter: stepCounter)
+        }
+        set {
+            annotations = newValue.annotations
+            cropRect = newValue.cropRect
+            beautifyOn = newValue.beautifyOn
+            backgroundIndex = newValue.backgroundIndex
+            padding = newValue.padding
+            cornerRadius = newValue.cornerRadius
+            stepCounter = newValue.stepCounter
+        }
+    }
+
+    /// Markup that is not in `url` yet; the window asks before closing over it.
+    var isDirty: Bool { snapshot != savedSnapshot }
+
+    /// Call before a change, or after it with the state from before. Undo restores that state and
+    /// registers the one it replaced, which is what Redo replays.
+    func registerUndo(_ name: String, from before: Snapshot? = nil) {
+        colorUndoTarget = nil
+        guard let undoManager, before != snapshot else { return }
+        let restore = before ?? snapshot
+        undoManager.registerUndo(withTarget: self) { model in
+            model.registerUndo(name)
+            model.snapshot = restore
+            model.landingBars = []
+        }
+        undoManager.setActionName(name)
+    }
+
+    // MARK: Selection and editing
+
+    /// Selecting shows the annotation's colour and stroke in the toolbar.
+    func select(_ a: Annotation?) {
+        selectedID = a?.id
+        colorUndoTarget = nil
+        guard let a, a.tool.isStyled else { return }
+        color = a.color
+        lineWidth = a.lineWidth
+    }
+
+    /// Bars go last so nothing drawn after them, pixelation included, can show what they cover.
+    var drawOrder: [Annotation] {
+        annotations.filter { $0.tool != .redact } + annotations.filter { $0.tool == .redact }
+    }
+
+    /// Topmost first, as drawn.
+    func annotation(at p: CGPoint, slop: CGFloat = 6) -> Annotation? {
+        drawOrder.last { $0.contains(p, slop: slop) }
+    }
+
+    func setColor(_ newColor: NSColor) {
+        color = newColor
+        guard let i = selectedIndex, annotations[i].tool.isStyled, annotations[i].color != newColor else { return }
+        let id = annotations[i].id
+        if colorUndoTarget != id { registerUndo("Color") }
+        annotations[i].color = newColor
+        colorUndoTarget = id
+    }
+
+    func setLineWidth(_ width: CGFloat) {
+        lineWidth = width
+        guard let i = selectedIndex, annotations[i].tool.isStyled, annotations[i].lineWidth != width else { return }
+        registerUndo("Stroke")
+        annotations[i].lineWidth = width
+    }
+
+    func deleteSelection() {
+        guard let i = selectedIndex else { return }
+        registerUndo("Delete")
+        annotations.remove(at: i)
+        selectedID = nil
+    }
+
+    func clearCrop() {
+        guard cropRect != nil else { return }
+        registerUndo("Clear Crop")
+        cropRect = nil
     }
 
     func commitPendingText() {
-        defer { pendingTextAt = nil; textInput = "" }
-        guard let at = pendingTextAt, !textInput.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        defer { pendingTextAt = nil; textInput = ""; editingTextID = nil }
+        guard let at = pendingTextAt else { return }
+        let blank = textInput.trimmingCharacters(in: .whitespaces).isEmpty
+        if let i = annotations.firstIndex(where: { $0.id == editingTextID }) {
+            guard annotations[i].text != textInput else { return }
+            registerUndo("Text")
+            if blank { annotations.remove(at: i) } else { annotations[i].text = textInput }
+            return
+        }
+        guard !blank else { return }
+        registerUndo("Text")
         var a = Annotation(tool: .text, start: at, end: at, color: color, lineWidth: lineWidth)
         a.text = textInput
         annotations.append(a)
+        select(a)
+    }
+
+    /// Esc: drops what's being typed; retyped text keeps its old words.
+    func cancelPendingText() {
+        pendingTextAt = nil
+        textInput = ""
+        editingTextID = nil
+    }
+
+    /// Double-click on text: retype it in place.
+    func editText(_ a: Annotation) {
+        commitPendingText()
+        select(a)
+        editingTextID = a.id
+        textInput = a.text
+        pendingTextAt = a.start
+    }
+
+    // MARK: Pointer (image points)
+
+    /// `slop` is 6pt at the current zoom, in image points.
+    func beginDrag(at p: CGPoint, clickCount: Int, slop: CGFloat) {
+        commitPendingText()
+        current = nil
+        dragBefore = snapshot
+        if tool == .crop, let crop = cropRect, let h = Handle.box.first(where: { $0.position(on: crop).distance(to: p) <= slop }) {
+            drag = .crop(crop, h)
+        } else if let a = selected, let h = a.handle(at: p, slop: slop) {
+            // The selection's handles work under any tool, so the last arrow can be fixed in place.
+            drag = .resize(a, h)
+        } else if tool == .select || tool == .text,
+                  let hit = drawOrder.last(where: { (tool == .select || $0.tool == .text) && $0.contains(p, slop: slop) }) {
+            select(hit)
+            if clickCount == 2, hit.tool == .text {
+                editText(hit)
+                drag = nil
+            } else {
+                drag = .move(hit, from: p)
+            }
+        } else {
+            select(nil)
+            drag = tool == .select ? nil : .draw
+        }
+    }
+
+    func continueDrag(from start: CGPoint, to p: CGPoint) {
+        switch drag {
+        case .draw?:
+            switch tool {
+            case .text, .step:
+                break // placed on tap (gesture end)
+            case .freehand, .highlight:
+                if current == nil {
+                    current = Annotation(tool: tool, start: start, end: p, points: [start], color: color, lineWidth: lineWidth)
+                }
+                current?.points.append(p)
+                current?.end = p
+            default:
+                if current == nil {
+                    current = Annotation(tool: tool, start: start, end: p, color: color, lineWidth: lineWidth)
+                }
+                current?.end = p
+            }
+        case let .move(original, from)?:
+            update(original.id) { $0 = original; $0.move(by: p.x - from.x, p.y - from.y) }
+        case let .resize(original, handle)?:
+            update(original.id) { $0 = original; $0.drag(handle, to: p) }
+        case let .crop(original, handle)?:
+            let r = handle.resize(original, to: p).intersection(CGRect(origin: .zero, size: imageSize))
+            if r.width > 8, r.height > 8 { cropRect = r }
+        case nil:
+            break
+        }
+    }
+
+    func endDrag(from start: CGPoint, at p: CGPoint) {
+        defer { drag = nil; dragBefore = nil }
+        switch drag {
+        case .draw?:
+            switch tool {
+            case .crop:
+                if var cur = current {
+                    cur.end = p
+                    let rect = cur.rect.intersection(CGRect(origin: .zero, size: imageSize))
+                    let crop = (rect.width > 8 && rect.height > 8) ? rect : nil
+                    if crop != cropRect {
+                        registerUndo("Crop")
+                        cropRect = crop
+                    }
+                }
+                current = nil
+            case .text:
+                pendingTextAt = p
+            case .step:
+                registerUndo("Step")
+                var a = Annotation(tool: .step, start: p, end: p, color: color, lineWidth: lineWidth)
+                a.number = stepCounter
+                stepCounter += 1
+                annotations.append(a)
+                select(a)
+            default:
+                if var cur = current {
+                    cur.end = p
+                    // A click without a drag would leave a stray arrow or dot; freehand dots are deliberate.
+                    if hypot(cur.end.x - cur.start.x, cur.end.y - cur.start.y) > 2 || cur.tool == .freehand || cur.tool == .highlight {
+                        registerUndo(cur.tool.name)
+                        annotations.append(cur)
+                        select(cur)
+                    }
+                }
+                current = nil
+            }
+        case .move?:
+            registerUndo("Move", from: dragBefore)
+        case .resize?:
+            registerUndo("Resize", from: dragBefore)
+        case .crop?:
+            registerUndo("Crop", from: dragBefore)
+        case nil:
+            break
+        }
+    }
+
+    private func update(_ id: UUID, _ change: (inout Annotation) -> Void) {
+        guard let i = annotations.firstIndex(where: { $0.id == id }) else { return }
+        change(&annotations[i])
+    }
+
+    // MARK: Zoom
+
+    private static let zoomSteps: [CGFloat] = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]
+
+    var scale: CGFloat { zoomFactor ?? fittedScale }
+
+    func zoom(_ direction: Int) {
+        if direction > 0 {
+            zoomFactor = Self.zoomSteps.first(where: { $0 > scale * 1.01 }) ?? Self.zoomSteps.last
+        } else {
+            zoomFactor = Self.zoomSteps.last(where: { $0 < scale * 0.99 }) ?? Self.zoomSteps.first
+        }
+    }
+
+    /// "1280 × 742 · 75%", plus " · Cropped to 800 × 600" in the pixels Save will write.
+    var subtitle: String {
+        let ppp = pxPerPoint
+        func px(_ v: CGFloat) -> Int { Int((v * ppp).rounded()) }
+        var text = "\(px(imageSize.width)) × \(px(imageSize.height)) · \(Int((scale * 100).rounded()))%"
+        if let c = cropRect {
+            text += " · Cropped to \(px(c.maxX) - px(c.minX)) × \(px(c.maxY) - px(c.minY))"
+        }
+        return text
+    }
+
+    // MARK: Private info
+
+    /// A private item's box in image points, padded so the bar clears the glyphs: 20% of its
+    /// height above and below, half its height either side, clamped to the image.
+    static func redactionRect(for box: CGRect, in size: CGSize) -> CGRect {
+        let r = CGRect(x: box.minX * size.width, y: box.minY * size.height, width: box.width * size.width, height: box.height * size.height)
+        return r.insetBy(dx: -r.height / 2, dy: -r.height * 0.2).intersection(CGRect(origin: .zero, size: size))
+    }
+
+    func setPrivateItems(_ items: [PrivateItem]) {
+        privateRects = items.map { Self.redactionRect(for: $0.box, in: imageSize) }.filter { !$0.isEmpty }
+    }
+
+    /// Private info no bar covers yet; "Redact N" counts these.
+    var unresolvedPrivateRects: [CGRect] {
+        privateRects.filter { r in
+            !annotations.contains { $0.tool == .redact && $0.rect.insetBy(dx: -0.5, dy: -0.5).contains(r) }
+        }
+    }
+
+    /// Redact N: one undo step, then the found → bar motion unless Reduce Motion is on.
+    func redactPrivateInfo() {
+        let rects = unresolvedPrivateRects
+        guard !rects.isEmpty else { return }
+        registerUndo("Redact")
+        let bars = rects.map { Annotation(tool: .redact, start: $0.origin, end: CGPoint(x: $0.maxX, y: $0.maxY)) }
+        annotations += bars
+        previewingPrivate = false
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        landingBars = bars
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.landingBars = [] }
     }
 
     private static func pixelate(_ image: NSImage) -> NSImage? {
@@ -155,10 +629,15 @@ final class EditorModel: ObservableObject {
 
     // MARK: - Final rendering (AppKit, bottom-left origin)
 
-    func renderFinal() -> NSImage {
+    /// Device pixels per image point.
+    var pxPerPoint: CGFloat {
         let px = image.representations.map(\.pixelsWide).max() ?? 0
         // Vector reps (PDF captures) report 0 pixels; rasterize those at screen scale, not 1x.
-        let pxPerPoint = px > 0 ? max(1, CGFloat(px) / imageSize.width) : (NSScreen.main?.backingScaleFactor ?? 2)
+        return px > 0 ? max(1, CGFloat(px) / imageSize.width) : (NSScreen.main?.backingScaleFactor ?? 2)
+    }
+
+    func renderFinal() -> NSImage {
+        let pxPerPoint = self.pxPerPoint
         // Crop and padding on whole device pixels, so the image is copied rather than resampled.
         func snap(_ v: CGFloat) -> CGFloat { (v * pxPerPoint).rounded() / pxPerPoint }
         let pad = snap(beautifyOn ? padding : 0)
@@ -212,8 +691,8 @@ final class EditorModel: ObservableObject {
         // Keep markup outside the crop or image off the backdrop, as the preview's clipShape does.
         if beautifyOn { NSBezierPath(roundedRect: imgRect, xRadius: cornerRadius, yRadius: cornerRadius).addClip() }
 
-        for a in annotations {
-            let ns = NSColor(a.color)
+        for a in drawOrder {
+            let ns = a.color
             switch a.tool {
             case .rect:
                 ns.setStroke()
@@ -262,14 +741,14 @@ final class EditorModel: ObservableObject {
                 p.stroke()
             case .text:
                 let attr = NSAttributedString(string: a.text, attributes: [
-                    .font: NSFont.boldSystemFont(ofSize: max(14, a.lineWidth * 6)),
+                    .font: NSFont.boldSystemFont(ofSize: a.fontSize),
                     .foregroundColor: ns,
                 ])
                 let size = attr.size()
                 let top = cv(a.start)
                 attr.draw(at: CGPoint(x: top.x, y: top.y - size.height))
             case .step:
-                let r = 12 + a.lineWidth * 2
+                let r = a.stepRadius
                 let center = cv(a.start)
                 ns.setFill()
                 NSBezierPath(ovalIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)).fill()
@@ -280,7 +759,7 @@ final class EditorModel: ObservableObject {
                 let size = attr.size()
                 attr.draw(at: CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2))
             case .redact:
-                NSColor.black.setFill()
+                Brand.nsBar.setFill()
                 NSBezierPath(roundedRect: cvRect(a.rect), xRadius: 2, yRadius: 2).fill()
             case .pixelate:
                 guard let pix = pixelatedImage else { break }
@@ -288,8 +767,8 @@ final class EditorModel: ObservableObject {
                 // Source rect in the pixelated image, bottom-left origin.
                 let pixSrc = CGRect(x: a.rect.minX, y: h - a.rect.maxY, width: a.rect.width, height: a.rect.height)
                 pix.draw(in: dest, from: pixSrc, operation: .sourceOver, fraction: 1)
-            case .crop:
-                break // crop is a model property, never stored as an annotation
+            case .crop, .select:
+                break // crop is a model property and select a pointer, never stored as annotations
             }
         }
 
@@ -300,7 +779,7 @@ final class EditorModel: ObservableObject {
         return final
     }
 
-    func save(to destination: URL? = nil) {
+    func save(to destination: URL? = nil) throws {
         commitPendingText()
         var target = destination ?? url
         let type: NSBitmapImageRep.FileType
@@ -323,8 +802,7 @@ final class EditorModel: ObservableObject {
         let rendered = renderFinal()
         guard let tiff = rendered.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
               let data = rep.representation(using: type, properties: [.compressionFactor: 0.92]) else {
-            Toast.show("Couldn't save \(target.lastPathComponent)", symbol: "exclamationmark.triangle", tint: .orange)
-            return
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: target.path])
         }
         // Not .atomic: that swaps in a new inode and drops Finder tags and the CaptureTag xattr.
         let tmp = Prefs.replacementTempURL(for: target)
@@ -333,14 +811,12 @@ final class EditorModel: ObservableObject {
             _ = try FileManager.default.replaceItemAt(target, withItemAt: tmp)
         } catch {
             try? FileManager.default.removeItem(at: tmp)
-            Toast.show("Couldn't save — \(error.localizedDescription)", symbol: "exclamationmark.triangle", tint: .orange)
-            return
+            throw error
         }
         url = target
-        isDirty = false
+        savedSnapshot = snapshot
         Recents.add(target)
         NotificationCenter.default.post(name: AppServices.capturesChanged, object: target)
-        Toast.show("Saved \(target.lastPathComponent)")
     }
 
     func copyToClipboard() {
@@ -348,7 +824,25 @@ final class EditorModel: ObservableObject {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.writeObjects([renderFinal()])
-        Toast.show("Copied to clipboard")
+    }
+}
+
+extension EditorModel {
+    /// Writes a solid bar over each item into the file in place. Returns false if nothing was written.
+    static func applyRedactions(to url: URL, items: [PrivateItem]) -> Bool {
+        // HEIC, PDF and GIF only save as a sibling .png, which would leave this file unredacted.
+        guard !items.isEmpty, ["png", "jpg", "jpeg", "tif", "tiff"].contains(url.pathExtension.lowercased()),
+              let model = EditorModel(url: url) else { return false }
+        model.annotations = items.map { item in
+            let r = redactionRect(for: item.box, in: model.imageSize)
+            return Annotation(tool: .redact, start: r.origin, end: CGPoint(x: r.maxX, y: r.maxY))
+        }
+        do {
+            try model.save()
+            return true
+        } catch {
+            return false
+        }
     }
 }
 
@@ -356,23 +850,19 @@ final class EditorModel: ObservableObject {
 
 struct EditorView: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject private var license = LicenseManager.shared
     @FocusState private var textFieldFocused: Bool
-
-    /// nil = fit to window; otherwise an absolute zoom factor (1 = 100%).
-    @State private var zoomFactor: CGFloat?
-    @State private var fittedScale: CGFloat = 1
-
-    private let swatches: [Color] = [.red, .orange, .yellow, .green, .blue, .purple, .white, .black]
-    private static let zoomSteps: [CGFloat] = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Start of the drag in progress, so a gesture SwiftUI cancelled can't leak into the next one.
+    @State private var dragOrigin: CGPoint?
+    @State private var pinchStart: CGFloat?
+    /// State when a Beautify slider drag began; the whole drag becomes one undo step.
+    @State private var sliderStart: EditorModel.Snapshot?
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-            Divider()
             GeometryReader { geo in
                 let fit = fitScale(in: geo.size)
-                let scale = zoomFactor ?? fit
+                let scale = model.zoomFactor ?? fit
                 let size = CGSize(width: model.imageSize.width * scale, height: model.imageSize.height * scale)
                 ScrollView([.horizontal, .vertical]) {
                     // Backdrop, padding and shadow scale with zoom, so the preview frames the image as the saved file does.
@@ -388,15 +878,18 @@ struct EditorView: View {
                         .frame(minWidth: geo.size.width, minHeight: geo.size.height)
                 }
                 .background(Color(nsColor: .underPageBackgroundColor))
-                .onAppear { fittedScale = fit }
-                .onChange(of: geo.size) { newSize in fittedScale = fitScale(in: newSize) }
+                .simultaneousGesture(pinch)
+                .onAppear { model.fittedScale = fit }
+                .onChange(of: fit) { model.fittedScale = $0 }
             }
             if model.beautifyOn {
                 Divider()
                 beautifyBar
             }
         }
-        .frame(minWidth: 880, minHeight: 500)
+        .frame(minWidth: 720, minHeight: 480)
+        // The hosting controller owns the window's subtitle; window.subtitle set from AppKit never shows.
+        .navigationSubtitle(model.subtitle)
     }
 
     private func fitScale(in container: CGSize) -> CGFloat {
@@ -407,48 +900,59 @@ struct EditorView: View {
         return min(availW / (model.imageSize.width + pad), availH / (model.imageSize.height + pad), 1)
     }
 
-    private var zoomLabel: String {
-        guard let z = zoomFactor else { return "FIT" }
-        return "\(Int((z * 100).rounded()))%"
-    }
-
-    private func zoomStep(_ direction: Int) {
-        let current = zoomFactor ?? fittedScale
-        if direction > 0 {
-            zoomFactor = Self.zoomSteps.first(where: { $0 > current * 1.01 }) ?? Self.zoomSteps.last
-        } else {
-            zoomFactor = Self.zoomSteps.last(where: { $0 < current * 0.99 }) ?? Self.zoomSteps.first
-        }
+    private var pinch: some Gesture {
+        MagnificationGesture()
+            .onChanged { magnification in
+                let start = pinchStart ?? model.scale
+                pinchStart = start
+                model.zoomFactor = min(8, max(min(model.fittedScale, 0.25), start * magnification))
+            }
+            .onEnded { _ in pinchStart = nil }
     }
 
     // MARK: Canvas
 
     private func canvas(displaySize: CGSize) -> some View {
         let scale = displaySize.width / model.imageSize.width
+        let landing = Set(model.landingBars.map(\.id))
+        let stagger = model.landingBars.count > 1 ? min(0.04, 0.4 / Double(model.landingBars.count - 1)) : 0
         return ZStack(alignment: .topLeading) {
             Image(nsImage: model.image)
                 .resizable()
                 .interpolation(.high)
 
             Canvas { ctx, canvasSize in
-                for a in model.annotations { draw(a, in: &ctx, scale: scale) }
+                for a in model.drawOrder where a.id != model.editingTextID && !landing.contains(a.id) {
+                    draw(a, in: &ctx, scale: scale)
+                }
                 if let cur = model.current { draw(cur, in: &ctx, scale: scale) }
                 if let crop = model.cropRect {
-                    let r = CGRect(
-                        x: crop.minX * scale, y: crop.minY * scale,
-                        width: crop.width * scale, height: crop.height * scale
-                    )
+                    let r = crop.scaled(scale)
                     var outside = Path(CGRect(origin: .zero, size: canvasSize))
                     outside.addRect(r)
                     ctx.fill(outside, with: .color(.black.opacity(0.4)), style: FillStyle(eoFill: true))
-                    ctx.stroke(
-                        Path(r),
-                        with: .color(Brand.vermillion),
-                        style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
-                    )
+                    ctx.stroke(Path(r), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    if model.tool == .crop { drawHandles(Handle.box.map { $0.position(on: crop) }, in: &ctx, scale: scale) }
+                }
+                if let selected = model.selected, selected.id != model.editingTextID {
+                    drawSelection(selected, in: &ctx, scale: scale)
                 }
             }
             .allowsHitTesting(false)
+
+            // Hovering Redact N: what the bars will cover, in found-yellow.
+            Canvas { ctx, _ in
+                for r in model.unresolvedPrivateRects {
+                    ctx.fill(Path(roundedRect: LandingBar.found(r.scaled(scale)), cornerRadius: 2), with: .color(Brand.found.opacity(0.6)))
+                }
+            }
+            .opacity(model.previewingPrivate ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeIn(duration: 0.15), value: model.previewingPrivate)
+            .allowsHitTesting(false)
+
+            ForEach(Array(model.landingBars.enumerated()), id: \.element.id) { i, bar in
+                LandingBar(rect: bar.rect.scaled(scale), delay: Double(i) * stagger)
+            }
 
             if let at = model.pendingTextAt {
                 TextField("Text", text: $model.textInput)
@@ -470,70 +974,41 @@ struct EditorView: View {
             .onChanged { value in
                 let start = CGPoint(x: value.startLocation.x / scale, y: value.startLocation.y / scale)
                 let loc = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
-                switch model.tool {
-                case .text, .step:
-                    break // placed on tap (gesture end)
-                case .freehand, .highlight:
-                    if model.current == nil {
-                        model.current = Annotation(tool: model.tool, start: start, end: loc, points: [start], color: model.color, lineWidth: model.lineWidth)
-                    }
-                    model.current?.points.append(loc)
-                    model.current?.end = loc
-                default:
-                    if model.current == nil {
-                        model.current = Annotation(tool: model.tool, start: start, end: loc, color: model.color, lineWidth: model.lineWidth)
-                    }
-                    model.current?.end = loc
+                if dragOrigin != value.startLocation {
+                    dragOrigin = value.startLocation
+                    model.beginDrag(at: start, clickCount: clickCount, slop: 6 / scale)
                 }
+                model.continueDrag(from: start, to: loc)
             }
             .onEnded { value in
+                dragOrigin = nil
+                let start = CGPoint(x: value.startLocation.x / scale, y: value.startLocation.y / scale)
                 let loc = CGPoint(x: value.location.x / scale, y: value.location.y / scale)
-                switch model.tool {
-                case .crop:
-                    if var cur = model.current {
-                        cur.end = loc
-                        let rect = cur.rect.intersection(CGRect(origin: .zero, size: model.imageSize))
-                        model.cropRect = (rect.width > 8 && rect.height > 8) ? rect : nil
-                    }
-                    model.current = nil
-                case .text:
-                    model.commitPendingText()
-                    model.pendingTextAt = loc
-                case .step:
-                    var a = Annotation(tool: .step, start: loc, end: loc, color: model.color, lineWidth: model.lineWidth)
-                    a.number = model.stepCounter
-                    model.stepCounter += 1
-                    model.annotations.append(a)
-                default:
-                    if var cur = model.current {
-                        cur.end = loc
-                        // A click without a drag would leave a stray arrow or dot; freehand dots are deliberate.
-                        if hypot(cur.end.x - cur.start.x, cur.end.y - cur.start.y) > 2 || cur.tool == .freehand || cur.tool == .highlight {
-                            model.annotations.append(cur)
-                        }
-                    }
-                    model.current = nil
-                }
+                model.endDrag(from: start, at: loc)
             }
+    }
+
+    /// SwiftUI has no click count; the mouse event being handled carries it. Other event types throw on clickCount.
+    private var clickCount: Int {
+        guard let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseDragged, .leftMouseUp].contains(event.type) else { return 1 }
+        return event.clickCount
     }
 
     private func draw(_ a: Annotation, in ctx: inout GraphicsContext, scale: CGFloat) {
         func pt(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * scale, y: p.y * scale) }
-        let rect = CGRect(
-            x: a.rect.minX * scale, y: a.rect.minY * scale,
-            width: a.rect.width * scale, height: a.rect.height * scale
-        )
+        let rect = a.rect.scaled(scale)
         let lw = a.lineWidth * scale
+        let color = Color(nsColor: a.color)
 
         switch a.tool {
         case .rect:
-            ctx.stroke(Path(roundedRect: rect, cornerRadius: 2), with: .color(a.color), lineWidth: lw)
+            ctx.stroke(Path(roundedRect: rect, cornerRadius: 2), with: .color(color), lineWidth: lw)
         case .ellipse:
-            ctx.stroke(Path(ellipseIn: rect), with: .color(a.color), lineWidth: lw)
+            ctx.stroke(Path(ellipseIn: rect), with: .color(color), lineWidth: lw)
         case .line:
             var p = Path()
             p.move(to: pt(a.start)); p.addLine(to: pt(a.end))
-            ctx.stroke(p, with: .color(a.color), style: StrokeStyle(lineWidth: lw, lineCap: .round))
+            ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: lw, lineCap: .round))
         case .arrow:
             let s = pt(a.start), e = pt(a.end)
             let angle = atan2(e.y - s.y, e.x - s.x)
@@ -541,13 +1016,13 @@ struct EditorView: View {
             var p = Path()
             p.move(to: s)
             p.addLine(to: CGPoint(x: e.x - cos(angle) * head * 0.7, y: e.y - sin(angle) * head * 0.7))
-            ctx.stroke(p, with: .color(a.color), style: StrokeStyle(lineWidth: lw, lineCap: .round))
+            ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: lw, lineCap: .round))
             var tip = Path()
             tip.move(to: e)
             tip.addLine(to: CGPoint(x: e.x - cos(angle - 0.45) * head, y: e.y - sin(angle - 0.45) * head))
             tip.addLine(to: CGPoint(x: e.x - cos(angle + 0.45) * head, y: e.y - sin(angle + 0.45) * head))
             tip.closeSubpath()
-            ctx.fill(tip, with: .color(a.color))
+            ctx.fill(tip, with: .color(color))
         case .highlight, .freehand:
             guard a.points.count > 1 else { break }
             var p = Path()
@@ -556,27 +1031,27 @@ struct EditorView: View {
             let isHighlight = a.tool == .highlight
             ctx.stroke(
                 p,
-                with: .color(isHighlight ? a.color.opacity(0.4) : a.color),
+                with: .color(isHighlight ? color.opacity(0.4) : color),
                 style: StrokeStyle(lineWidth: isHighlight ? lw * 5 : lw, lineCap: .round, lineJoin: .round)
             )
         case .text:
             ctx.draw(
                 Text(a.text)
-                    .font(.system(size: max(14, a.lineWidth * 6) * scale, weight: .bold))
-                    .foregroundColor(a.color),
+                    .font(.system(size: a.fontSize * scale, weight: .bold))
+                    .foregroundColor(color),
                 at: pt(a.start),
                 anchor: .topLeading
             )
         case .step:
-            let r = (12 + a.lineWidth * 2) * scale
+            let r = a.stepRadius * scale
             let c = pt(a.start)
-            ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)), with: .color(a.color))
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)), with: .color(color))
             ctx.draw(
                 Text("\(a.number)").font(.system(size: r * 1.1, weight: .bold)).foregroundColor(.white),
                 at: c, anchor: .center
             )
         case .redact:
-            ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(.black))
+            ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Brand.bar))
         case .pixelate:
             guard let pix = model.pixelatedImage else { break }
             var clipped = ctx
@@ -587,180 +1062,50 @@ struct EditorView: View {
             )
         case .crop:
             // Live crop drag preview; the committed crop is drawn by the canvas.
-            ctx.stroke(
-                Path(rect),
-                with: .color(Brand.vermillion),
-                style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
-            )
+            ctx.stroke(Path(rect), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+        case .select:
+            break
         }
     }
 
-    // MARK: Toolbar
-
-    private var toolbar: some View {
-        HStack(spacing: 10) {
-            // Scrolls instead of clipping when the window is narrower than the tools; the actions stay pinned.
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    HStack(spacing: 2) {
-                        ForEach(AnnoTool.allCases) { tool in
-                            toolButton(tool)
-                        }
-                    }
-                    .padding(3)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.06)))
-
-                    Divider().frame(height: 20)
-
-                    HStack(spacing: 5) {
-                        ForEach(swatches, id: \.self) { swatch in
-                            Button { model.color = swatch } label: {
-                                Circle()
-                                    .fill(swatch)
-                                    .frame(width: 15, height: 15)
-                                    .overlay(Circle().strokeBorder(.separator, lineWidth: 0.5))
-                                    .overlay(
-                                        Circle().strokeBorder(Brand.vermillion, lineWidth: model.color == swatch ? 2 : 0).padding(-3)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(swatch.description.capitalized)
-                            .accessibilityAddTraits(model.color == swatch ? .isSelected : [])
-                        }
-                    }
-
-                    Slider(value: $model.lineWidth, in: 1...12)
-                        .frame(width: 80)
-                        .help("Stroke width")
-
-                    Divider().frame(height: 20)
-
-                    Button {
-                        if !license.isPro {
-                            UpgradeWindowController.shared.show()
-                        } else {
-                            model.beautifyOn.toggle()
-                        }
-                    } label: {
-                        Label(license.isPro ? "Beautify" : "Beautify (Pro)", systemImage: "photo.artframe")
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(model.beautifyOn ? Brand.vermillion : nil)
-
-                    if let crop = model.cropRect {
-                        Button {
-                            model.cropRect = nil
-                        } label: {
-                            Label("\(Int(crop.width))×\(Int(crop.height))", systemImage: "xmark")
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(Brand.vermillion)
-                        .help("Crop applied on save — click to clear")
-                    }
-
-                    Divider().frame(height: 20)
-
-                    HStack(spacing: 3) {
-                        Button {
-                            zoomStep(-1)
-                        } label: {
-                            Image(systemName: "minus.magnifyingglass")
-                        }
-                        .keyboardShortcut("-", modifiers: .command)
-                        .help("Zoom out (⌘−)")
-
-                        Text(zoomLabel)
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .frame(width: 36)
-
-                        Button {
-                            zoomStep(1)
-                        } label: {
-                            Image(systemName: "plus.magnifyingglass")
-                        }
-                        .keyboardShortcut("=", modifiers: .command)
-                        .help("Zoom in (⌘+)")
-
-                        Button("Fit") {
-                            zoomFactor = nil
-                        }
-                        .keyboardShortcut("0", modifiers: .command)
-                        .help("Fit to window (⌘0)")
-                    }
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-
-            Button {
-                model.undo()
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
-            }
-            // While text is being typed, ⌘Z belongs to the text field (Edit menu undo:).
-            .keyboardShortcut(model.pendingTextAt == nil ? KeyboardShortcut("z", modifiers: .command) : nil)
-            .help("Undo")
-            .disabled(model.annotations.isEmpty)
-
-            Button("Copy") { model.copyToClipboard() }
-                .keyboardShortcut("c", modifiers: [.command, .shift])
-
-            Button("Save") { model.save() }
-                .keyboardShortcut("s", modifiers: .command)
-                .buttonStyle(.borderedProminent)
-
-            Menu {
-                Button("Save As…") { saveAs() }
-            } label: {
-                Image(systemName: "chevron.down")
-            }
-            .menuStyle(.borderlessButton)
-            .frame(width: 24)
+    private func drawSelection(_ a: Annotation, in ctx: inout GraphicsContext, scale: CGFloat) {
+        guard a.handles.isEmpty else {
+            drawHandles(a.handles.map(a.position(of:)), in: &ctx, scale: scale)
+            return
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        // Text, steps and drawings only move, so they get an outline instead of handles.
+        ctx.stroke(Path(a.bounds.scaled(scale).insetBy(dx: -3, dy: -3)), with: .color(.accentColor), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
     }
 
-    private func toolButton(_ tool: AnnoTool) -> some View {
-        Button {
-            if tool.isProFeature && !license.isPro {
-                UpgradeWindowController.shared.show()
-                return
-            }
-            model.commitPendingText()
-            model.tool = tool
-        } label: {
-            Image(systemName: tool.symbol)
-                .font(.system(size: 13))
-                .frame(width: 28, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(model.tool == tool ? Brand.vermillion.opacity(0.85) : .clear)
-                )
-                .foregroundStyle(model.tool == tool ? .white : .primary)
-                .overlay(alignment: .topTrailing) {
-                    if tool.isProFeature && !license.isPro {
-                        Image(systemName: "lock.fill").font(.system(size: 7)).offset(x: 2, y: -1)
-                    }
-                }
+    private func drawHandles(_ points: [CGPoint], in ctx: inout GraphicsContext, scale: CGFloat) {
+        for p in points {
+            let dot = Path(ellipseIn: CGRect(x: p.x * scale - 4, y: p.y * scale - 4, width: 8, height: 8))
+            ctx.fill(dot, with: .color(.white))
+            ctx.stroke(dot, with: .color(.accentColor), lineWidth: 1.5)
         }
-        .buttonStyle(.plain)
-        .help(tool.label)
     }
+
+    // MARK: Beautify
 
     private var beautifyBar: some View {
         HStack(spacing: 14) {
             Text("Background").font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 ForEach(BackgroundPreset.all) { preset in
-                    Button { model.backgroundIndex = preset.id } label: {
+                    Button {
+                        guard model.backgroundIndex != preset.id else { return }
+                        model.registerUndo("Background")
+                        model.backgroundIndex = preset.id
+                    } label: {
                         RoundedRectangle(cornerRadius: 5)
                             .fill(LinearGradient(colors: preset.swiftUIColors, startPoint: .topLeading, endPoint: .bottomTrailing))
                             .frame(width: 30, height: 20)
                             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.separator, lineWidth: 0.5))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 5)
-                                    .strokeBorder(Brand.vermillion, lineWidth: model.backgroundIndex == preset.id ? 2 : 0)
+                                RoundedRectangle(cornerRadius: 7)
+                                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                                    .padding(-3)
+                                    .opacity(model.backgroundIndex == preset.id ? 1 : 0)
                             )
                     }
                     .buttonStyle(.plain)
@@ -771,98 +1116,47 @@ struct EditorView: View {
             }
             Divider().frame(height: 18)
             Text("Padding").font(.caption).foregroundStyle(.secondary)
-            Slider(value: $model.padding, in: 16...160).frame(width: 110)
+            Slider(value: $model.padding, in: 16...160, onEditingChanged: { sliderEdit($0, "Padding") })
+                .frame(width: 110)
+                .accessibilityLabel("Padding")
             Text("Corners").font(.caption).foregroundStyle(.secondary)
-            Slider(value: $model.cornerRadius, in: 0...40).frame(width: 90)
+            Slider(value: $model.cornerRadius, in: 0...40, onEditingChanged: { sliderEdit($0, "Corners") })
+                .frame(width: 90)
+                .accessibilityLabel("Corners")
             Spacer()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
 
-    private func saveAs() {
-        let panel = NSSavePanel()
-        let base = model.url.deletingPathExtension().lastPathComponent
-        panel.nameFieldStringValue = "\(base) edited.png"
-        panel.directoryURL = Prefs.saveDirURL
-        if panel.runModal() == .OK, let dest = panel.url {
-            model.save(to: dest)
+    private func sliderEdit(_ editing: Bool, _ name: String) {
+        if editing {
+            sliderStart = model.snapshot
+        } else if let start = sliderStart {
+            model.registerUndo(name, from: start)
+            sliderStart = nil
         }
     }
 }
 
-// MARK: - Window controller
+/// One bar of the brand motion: the found-yellow box turns black and grows 2pt on every side.
+private struct LandingBar: View {
+    let rect: CGRect
+    let delay: Double
+    @State private var landed = false
 
-enum EditorWindowController {
-    /// Open editors. NSWindow.delegate is weak, so this keeps each delegate (and its window) alive.
-    private static var windows: [Delegate] = []
-
-    /// Asks before closing over unsaved markup, keeps the title on the file Save writes to,
-    /// and forgets the window once it closes.
-    private final class Delegate: NSObject, NSWindowDelegate {
-        let window: NSWindow
-        let model: EditorModel
-        private var titleSub: AnyCancellable?
-
-        init(window: NSWindow, model: EditorModel) {
-            self.window = window
-            self.model = model
-            super.init()
-            titleSub = model.$url.sink { [weak window] in window?.title = "Edit — \($0.lastPathComponent)" }
-        }
-
-        func windowShouldClose(_ sender: NSWindow) -> Bool {
-            model.commitPendingText()
-            guard model.isDirty else { return true }
-            let alert = NSAlert()
-            alert.messageText = "Save changes to “\(model.url.lastPathComponent)”?"
-            alert.informativeText = "Your markup will be lost if you don't save it."
-            alert.addButton(withTitle: "Save")
-            alert.addButton(withTitle: "Don't Save")
-            alert.addButton(withTitle: "Cancel")
-            alert.beginSheetModal(for: sender) { [model] response in
-                switch response {
-                case .alertFirstButtonReturn:
-                    model.save()
-                    if !model.isDirty { sender.close() } // a failed save keeps the window open
-                case .alertSecondButtonReturn:
-                    sender.close()
-                default:
-                    break
-                }
-            }
-            return false
-        }
-
-        func windowWillClose(_ notification: Notification) {
-            windows.removeAll { $0 === self }
-        }
+    /// The found highlight sits 2pt inside its bar, so the motion ends exactly on it.
+    static func found(_ bar: CGRect) -> CGRect {
+        bar.width > 4 && bar.height > 4 ? bar.insetBy(dx: 2, dy: 2) : bar
     }
 
-    /// Quit never calls windowShouldClose, so before terminating put each dirty editor's
-    /// Save sheet up instead. Returns true if any editor still has unsaved markup.
-    static func closeDirtyForQuit() -> Bool {
-        let dirty = windows.filter { $0.model.commitPendingText(); return $0.model.isDirty }
-        dirty.forEach { $0.window.performClose(nil) }
-        return !dirty.isEmpty
-    }
-
-    static func open(_ url: URL) {
-        guard let model = EditorModel(url: url) else {
-            Toast.show("Can't edit this file", symbol: "exclamationmark.triangle", tint: .orange)
-            return
-        }
-        let hosting = NSHostingController(rootView: EditorView(model: model))
-        let window = NSWindow(contentViewController: hosting)
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 1200, height: 640))
-        window.isReleasedWhenClosed = false
-        window.center()
-        let delegate = Delegate(window: window, model: model)
-        window.delegate = delegate
-        windows.append(delegate)
-
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+    var body: some View {
+        let r = landed ? rect : Self.found(rect)
+        RoundedRectangle(cornerRadius: 2)
+            .fill(landed ? Brand.bar : Brand.found.opacity(0.6))
+            .frame(width: r.width, height: r.height)
+            .offset(x: r.minX, y: r.minY)
+            .allowsHitTesting(false)
+            .onAppear { withAnimation(.easeInOut(duration: 0.2).delay(delay)) { landed = true } }
     }
 }

@@ -1,13 +1,14 @@
-import Foundation
+import AppKit
+
+/// What happens after a capture is saved. Recordings follow the same choice.
+enum AfterCapture: String { case thumbnail, editor, saveOnly }
 
 /// UserDefaults-backed preferences. Keys match the @AppStorage keys in SettingsView.
 enum Prefs {
     static let defaults: [String: Any] = [
-        "saveDir": NSHomeDirectory() + "/Desktop",
+        "saveDir": NSHomeDirectory() + "/Pictures/SnapBar",
         "format": "png",
-        "copyToClipboard": false,
-        "showThumbnail": true,
-        "openEditorAfterCapture": true,
+        "copyToClipboard": true,
         "playSound": true,
         "windowShadow": true,
         "showCursor": true,
@@ -20,17 +21,49 @@ enum Prefs {
         "autoCleanupDays": 0,
         "autoCheckUpdates": true,
         "hasOnboarded": false,
+        "afterCapture": AfterCapture.thumbnail.rawValue,
+        "indexCaptures": true,
+        "detectPrivateInfo": true,
+        "privateKinds": [PrivateKind.email, .key, .card].map(\.rawValue),
+        "autoRedactOnCopy": false,
+        "onboardingStep": 0,
     ]
 
     static func register() {
         UserDefaults.standard.register(defaults: defaults)
     }
 
-    static var saveDir: String { UserDefaults.standard.string(forKey: "saveDir") ?? NSHomeDirectory() + "/Desktop" }
+    /// One-time moves from 1.x settings on the first 2.0 launch.
+    static func migrate() {
+        let ud = UserDefaults.standard
+        guard ud.integer(forKey: "prefsVersion") < 2 else { return }
+        // Explicit values only: registered defaults would read 1.x's editor-first default as a choice.
+        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        for (key, value) in migrated(from: ud.persistentDomain(forName: domain) ?? [:]) {
+            ud.set(value, forKey: key)
+        }
+        ud.set(2, forKey: "prefsVersion")
+    }
+
+    /// The values a 1.x install keeps, from what it explicitly stored.
+    static func migrated(from old: [String: Any]) -> [String: Any] {
+        var new: [String: Any] = [:]
+        // 1.x stamped firstLaunchDate on launch and saved to the Desktop by default;
+        // only new installs move to ~/Pictures/SnapBar.
+        if old["firstLaunchDate"] != nil && old["saveDir"] == nil {
+            new["saveDir"] = NSHomeDirectory() + "/Desktop"
+        }
+        if old["openEditorAfterCapture"] as? Bool == true {
+            new["afterCapture"] = AfterCapture.editor.rawValue
+        } else if old["showThumbnail"] as? Bool == false {
+            new["afterCapture"] = AfterCapture.saveOnly.rawValue
+        }
+        return new
+    }
+
+    static var saveDir: String { UserDefaults.standard.string(forKey: "saveDir") ?? NSHomeDirectory() + "/Pictures/SnapBar" }
     static var format: String { UserDefaults.standard.string(forKey: "format") ?? "png" }
     static var copyToClipboard: Bool { UserDefaults.standard.bool(forKey: "copyToClipboard") }
-    static var showThumbnail: Bool { UserDefaults.standard.bool(forKey: "showThumbnail") }
-    static var openEditorAfterCapture: Bool { UserDefaults.standard.bool(forKey: "openEditorAfterCapture") }
     static var playSound: Bool { UserDefaults.standard.bool(forKey: "playSound") }
     static var windowShadow: Bool { UserDefaults.standard.bool(forKey: "windowShadow") }
     static var showCursor: Bool { UserDefaults.standard.bool(forKey: "showCursor") }
@@ -50,6 +83,49 @@ enum Prefs {
     static var hasOnboarded: Bool {
         get { UserDefaults.standard.bool(forKey: "hasOnboarded") }
         set { UserDefaults.standard.set(newValue, forKey: "hasOnboarded") }
+    }
+
+    static var afterCapture: AfterCapture {
+        get { AfterCapture(rawValue: UserDefaults.standard.string(forKey: "afterCapture") ?? "") ?? .thumbnail }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "afterCapture") }
+    }
+    static var indexCaptures: Bool {
+        get { UserDefaults.standard.bool(forKey: "indexCaptures") }
+        set { UserDefaults.standard.set(newValue, forKey: "indexCaptures") }
+    }
+    static var detectPrivateInfo: Bool {
+        get { UserDefaults.standard.bool(forKey: "detectPrivateInfo") }
+        set { UserDefaults.standard.set(newValue, forKey: "detectPrivateInfo") }
+    }
+    static var privateKinds: Set<PrivateKind> {
+        get { Set((UserDefaults.standard.stringArray(forKey: "privateKinds") ?? []).compactMap(PrivateKind.init(rawValue:))) }
+        set { UserDefaults.standard.set(PrivateKind.allCases.filter(newValue.contains).map(\.rawValue), forKey: "privateKinds") }
+    }
+    static var autoRedactOnCopy: Bool {
+        get { UserDefaults.standard.bool(forKey: "autoRedactOnCopy") }
+        set { UserDefaults.standard.set(newValue, forKey: "autoRedactOnCopy") }
+    }
+    /// 0 none, 1 permission, 2 reopen, 3 first capture, 4 done.
+    static var onboardingStep: Int {
+        get { UserDefaults.standard.integer(forKey: "onboardingStep") }
+        set { UserDefaults.standard.set(newValue, forKey: "onboardingStep") }
+    }
+
+    /// Asks for a new save folder. Returns false when the user cancels.
+    @discardableResult
+    static func chooseSaveFolder() -> Bool {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Choose where SnapBar saves captures."
+        panel.directoryURL = saveDirURL
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        UserDefaults.standard.set(url.path, forKey: "saveDir")
+        return true
     }
 
     static var saveDirURL: URL {

@@ -1,29 +1,37 @@
 import AppKit
+import AVFoundation
 import Combine
 import ImageIO
 
 /// Central hub the UI talks to: owns the capture engine, publishes state for
-/// SwiftUI, and hosts the actions shared by the popover, hotkeys and thumbnails.
+/// SwiftUI, and hosts the actions shared by the menu, hotkeys and thumbnails.
 final class AppServices: ObservableObject {
     static let shared = AppServices()
 
     /// Posted whenever files in the capture folder change (new capture, trash, cleanup).
+    /// object URL?, userInfo ["sourceApp": String?, "isNewCapture": Bool].
     static let capturesChanged = Notification.Name("SnapBarCapturesChanged")
+    /// Posted once a capture is on the clipboard. object URL, userInfo ["redactedCount": Int].
+    static let captureCopied = Notification.Name("SnapBarCaptureCopied")
+
+    static let releasesURL = URL(string: "https://github.com/ivanegerev/snapbar/releases/latest")!
 
     let capture = CaptureManager()
 
     @Published private(set) var isRecording = false
     @Published private(set) var recents: [URL] = [] {
-        // Keeps the cache to what the strip can show; it otherwise grew for the life of the process.
+        // Keeps the cache to what the Recent menu can show; it otherwise grew for the life of the process.
         didSet { thumbCache = thumbCache.filter { recents.contains($0.key) } }
     }
     @Published private(set) var desktopIconsHidden = false
-
-    /// Set by StatusItemController so actions can dismiss the popover first.
-    var closePopover: (() -> Void)?
-    var popoverIsShown: () -> Bool = { false }
+    /// The newer version the daily check found, e.g. "2.0.1".
+    @Published private(set) var availableUpdate: String?
 
     private var thumbCache: [URL: NSImage] = [:]
+    /// New screenshots whose copy waits for the private-info check (auto-redact).
+    private var pendingCopies: Set<URL> = []
+    /// Opened once redacted, so the editor can't save the original back over the bars.
+    private var editAfterCheck: Set<URL> = []
 
     private init() {
         recents = Recents.list()
@@ -44,74 +52,54 @@ final class AppServices: ObservableObject {
             }
             self.recents = Recents.list()
         }
+        NotificationCenter.default.addObserver(forName: CaptureIndex.didUpdate, object: nil, queue: .main) { [weak self] note in
+            guard let url = note.object as? URL else { return }
+            self?.finishPendingCopy(url)
+        }
         capture.onCapture = { [weak self] url in
             guard let self else { return }
-            if Prefs.openEditorAfterCapture {
-                // Straight into editing — the editor covers copy/save, so the
-                // floating thumbnail would just be noise on top of it.
-                if url.pathExtension.lowercased() == "mov" {
-                    ClipEditorWindowController.open(url)
-                } else {
-                    EditorWindowController.open(url)
-                }
-            } else if Prefs.showThumbnail {
-                ThumbnailPanel.show(for: url, services: self)
+            let waits = !Self.isMovie(url) && Self.copyWaitsForCheck
+            if waits { self.pendingCopies.insert(url) }
+            switch Prefs.afterCapture {
+            case .thumbnail: ThumbnailPanel.show(for: url, services: self)
+            case .editor where waits: self.editAfterCheck.insert(url)
+            case .editor: self.edit(url)
+            case .saveOnly: break
             }
+            UpgradeWindowController.remindIfTrialEnding()
         }
     }
 
-    // MARK: - Capture actions (popover closes first so it isn't in the shot)
+    // MARK: - Capture actions
 
-    private func afterPopoverCloses(_ block: @escaping () -> Void) {
-        guard popoverIsShown() else { return block() }
-        closePopover?()
-        // Opening the popover activated SnapBar; hand focus back so the target
-        // window is shot active and keystrokes return to it afterwards.
-        if NSApp.isActive && NSApp.mainWindow == nil { NSApp.deactivate() }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: block)
-    }
-
-    func captureArea() { afterPopoverCloses { self.capture.captureStill(.area) } }
-    func captureWindow() { afterPopoverCloses { self.capture.captureStill(.window) } }
-    func captureScreen() { afterPopoverCloses { self.capture.captureStill(.screen) } }
-    func captureScreen(after seconds: Int) {
-        afterPopoverCloses { self.capture.captureStill(.screen, delaySeconds: seconds) }
-    }
-    func recordArea() { afterPopoverCloses { self.capture.startRecording(.area) } }
-    func recordScreen() { afterPopoverCloses { self.capture.startRecording(.screen) } }
-    func stopRecording() {
-        closePopover?()
-        capture.stopRecording()
-    }
+    func captureArea() { capture.captureStill(.area) }
+    func captureWindow() { capture.captureStill(.window) }
+    func captureScreen() { capture.captureStill(.screen) }
+    func captureScreen(after seconds: Int) { capture.captureStill(.screen, delaySeconds: seconds) }
+    func recordArea() { capture.startRecording(.area) }
+    func recordScreen() { capture.startRecording(.screen) }
+    func stopRecording() { capture.stopRecording() }
 
     // MARK: - Tools
 
-    func copyTextFromScreen() {
-        guard requirePro() else { return }
-        afterPopoverCloses { OCRManager.captureAndCopyText() }
-    }
-
-    func scanQRCode() {
-        guard requirePro() else { return }
-        afterPopoverCloses { QRManager.scanFromScreen() }
-    }
+    /// Free. Reads QR codes too.
+    func copyTextFromScreen() { OCRManager.captureAndCopyText() }
 
     /// Paste an image from the clipboard into the markup editor.
     func annotateClipboardImage() {
-        closePopover?()
         guard let image = NSPasteboard.general.readObjects(forClasses: [NSImage.self])?.first as? NSImage,
               let tiff = image.tiffRepresentation,
               let rep = NSBitmapImageRep(data: tiff),
               let png = rep.representation(using: .png, properties: [:])
         else {
-            Toast.show("No image on the clipboard", symbol: "clipboard", tint: .orange)
+            Toast.show("No image on the clipboard", symbol: "clipboard", style: .warning)
             return
         }
         let url = Prefs.newFileURL(prefix: "Pasted", ext: "png")
         do {
             try png.write(to: url)
         } catch {
-            Toast.show("Couldn't save the pasted image", symbol: "exclamationmark.triangle", tint: .orange)
+            CaptureManager.alertCantSave()
             return
         }
         CaptureTag.mark(url)
@@ -121,27 +109,25 @@ final class AppServices: ObservableObject {
     }
 
     func pin(_ url: URL) {
-        guard requirePro() else { return }
-        closePopover?()
+        guard requirePro(.pin) else { return }
+        Usage.bump(.pin)
         PinWindow.show(url)
     }
 
     func pinLastCapture() {
-        guard let url = recents.first(where: { $0.pathExtension.lowercased() != "mov" }) else {
-            Toast.show("No screenshot to pin yet", symbol: "pin.slash", tint: .orange)
+        guard let url = recents.first(where: { !Self.isMovie($0) }) else {
+            Toast.show("Nothing to pin yet", symbol: "pin.slash", style: .warning)
             return
         }
         pin(url)
     }
 
-    func annotate(_ url: URL) {
-        closePopover?()
-        EditorWindowController.open(url)
-    }
+    func annotate(_ url: URL) { EditorWindowController.open(url) }
+    func editClip(_ url: URL) { ClipEditorWindowController.open(url) }
 
-    func editClip(_ url: URL) {
-        closePopover?()
-        ClipEditorWindowController.open(url)
+    /// Screenshots open in the markup editor, recordings in the clip editor.
+    func edit(_ url: URL) {
+        if Self.isMovie(url) { editClip(url) } else { annotate(url) }
     }
 
     // MARK: - Color picker
@@ -150,38 +136,36 @@ final class AppServices: ObservableObject {
 
     /// System eyedropper — pick any pixel on screen, hex lands on the clipboard.
     func pickColor() {
-        closePopover?()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            let sampler = NSColorSampler()
-            self?.colorSampler = sampler
-            sampler.show { color in
-                DispatchQueue.main.async {
-                    self?.colorSampler = nil
-                    guard let color, let rgb = color.usingColorSpace(.sRGB) else { return }
-                    let hex = String(
-                        format: "#%02X%02X%02X",
-                        Int((rgb.redComponent * 255).rounded()),
-                        Int((rgb.greenComponent * 255).rounded()),
-                        Int((rgb.blueComponent * 255).rounded())
-                    )
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(hex, forType: .string)
-                    Toast.show("\(hex) copied", symbol: "eyedropper")
-                }
+        let sampler = NSColorSampler()
+        colorSampler = sampler
+        sampler.show { [weak self] color in
+            DispatchQueue.main.async {
+                self?.colorSampler = nil
+                guard let color, let rgb = color.usingColorSpace(.sRGB) else { return }
+                let hex = String(
+                    format: "#%02X%02X%02X",
+                    Int((rgb.redComponent * 255).rounded()),
+                    Int((rgb.greenComponent * 255).rounded()),
+                    Int((rgb.blueComponent * 255).rounded())
+                )
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(hex, forType: .string)
+                Toast.show("\(hex) copied", symbol: "eyedropper")
             }
         }
     }
 
-    func annotateLastCapture() {
-        guard let url = recents.first(where: { $0.pathExtension.lowercased() != "mov" }) else {
-            Toast.show("No screenshot to annotate yet", symbol: "pencil.slash", tint: .orange)
+    /// Newest capture; recordings open in the clip editor.
+    func editLastCapture() {
+        guard let url = recents.first else {
+            Toast.show("Nothing to edit yet", symbol: "pencil.slash", style: .warning)
             return
         }
-        annotate(url)
+        edit(url)
     }
 
-    func copyImage(_ url: URL) {
+    func copyImage(_ url: URL, toast: Bool = true) {
         let pb = NSPasteboard.general
         pb.clearContents()
         if let image = NSImage(contentsOf: url) {
@@ -189,27 +173,50 @@ final class AppServices: ObservableObject {
         } else {
             pb.writeObjects([url as NSURL])
         }
-        Toast.show("Copied to clipboard")
+        if toast { Toast.show("Copied") }
     }
 
-    func open(_ url: URL) {
-        closePopover?()
-        NSWorkspace.shared.open(url)
+    // MARK: - Auto-redact before copying (Pro)
+
+    /// A new screenshot reaches the clipboard only after the private-info check.
+    static var copyWaitsForCheck: Bool {
+        Prefs.copyToClipboard && Prefs.autoRedactOnCopy && Prefs.detectPrivateInfo && LicenseManager.shared.isPro
+    }
+
+    /// True while an auto-redact copy waits for the index to check this capture.
+    func isCopyPending(_ url: URL) -> Bool { pendingCopies.contains(url) }
+
+    private func finishPendingCopy(_ url: URL) {
+        guard pendingCopies.remove(url) != nil else { return }
+        // Trashed while "Checking…": don't swap the user's clipboard for a dead file URL.
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            editAfterCheck.remove(url)
+            return
+        }
+        defer { if editAfterCheck.remove(url) != nil { edit(url) } }
+        let items = CaptureIndex.shared.privateItems(for: url)
+        if !items.isEmpty {
+            // Never copy what the user asked to have hidden.
+            guard EditorModel.applyRedactions(to: url, items: items) else {
+                Toast.show("Couldn't redact the capture, so it wasn't copied", symbol: "exclamationmark.triangle", style: .warning)
+                return
+            }
+            Usage.bump(.autoRedact)
+        }
+        copyImage(url, toast: false)
+        NotificationCenter.default.post(name: Self.captureCopied, object: url, userInfo: ["redactedCount": items.count])
     }
 
     func reveal(_ url: URL) {
-        closePopover?()
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func openSaveFolder() {
-        closePopover?()
         NSWorkspace.shared.open(Prefs.saveDirURL)
     }
 
-    func openHistory() {
-        closePopover?()
-        HistoryWindowController.shared.show()
+    func openHistory(focusSearch: Bool = false) {
+        HistoryWindowController.shared.show(focusSearch: focusSearch)
     }
 
     func copyPath(_ url: URL) {
@@ -219,18 +226,38 @@ final class AppServices: ObservableObject {
         Toast.show("Path copied")
     }
 
-    func trash(_ url: URL) {
-        NSWorkspace.shared.recycle([url]) { _, error in
+    func trash(_ url: URL) { trash([url]) }
+
+    /// Recents keep the paths (they list only files that exist), so Undo puts a capture back in its place.
+    func trash(_ urls: [URL]) {
+        NSWorkspace.shared.recycle(urls) { moved, _ in
             DispatchQueue.main.async {
-                guard error == nil else {
-                    Toast.show("Couldn't move to Trash", symbol: "exclamationmark.triangle", tint: .orange)
+                for url in moved.keys {
+                    NotificationCenter.default.post(name: Self.capturesChanged, object: url)
+                }
+                guard !moved.isEmpty else {
+                    Toast.show("Couldn't move to Trash", symbol: "exclamationmark.triangle", style: .warning)
                     return
                 }
-                Recents.remove(url)
-                Toast.show("Moved to Trash", symbol: "trash")
-                NotificationCenter.default.post(name: Self.capturesChanged, object: url)
+                Toast.show("Moved to Trash", symbol: "trash", action: Toast.Action(title: "Undo") {
+                    Self.putBack(moved)
+                })
             }
         }
+    }
+
+    /// Undo for Move to Trash: `moved` maps each original location to its file in the Trash.
+    private static func putBack(_ moved: [URL: URL]) {
+        var failed = false
+        for (original, trashed) in moved {
+            do {
+                try FileManager.default.moveItem(at: trashed, to: original)
+                NotificationCenter.default.post(name: capturesChanged, object: original)
+            } catch {
+                failed = true
+            }
+        }
+        if failed { Toast.show("Couldn't put the capture back", symbol: "exclamationmark.triangle", style: .warning) }
     }
 
     // MARK: - Housekeeping
@@ -263,14 +290,13 @@ final class AppServices: ObservableObject {
                     DispatchQueue.main.async {
                         let failed = old.filter { moved[$0] == nil }
                         failed.forEach(CaptureTag.mark)
-                        if moved.isEmpty {
-                            Toast.show("Couldn't tidy old captures into the Trash", symbol: "exclamationmark.triangle", tint: .orange)
-                            return
+                        if !moved.isEmpty {
+                            NotificationCenter.default.post(name: Self.capturesChanged, object: nil)
                         }
-                        var message = "Tidied \(moved.count) old capture\(moved.count == 1 ? "" : "s") into the Trash"
-                        if !failed.isEmpty { message += " · \(failed.count) couldn't be moved" }
-                        Toast.show(message, symbol: "trash", tint: failed.isEmpty ? .green : .orange)
-                        NotificationCenter.default.post(name: Self.capturesChanged, object: nil)
+                        if !failed.isEmpty {
+                            let count = failed.count == 1 ? "1 old capture" : "\(failed.count) old captures"
+                            Toast.show("Couldn't move \(count) to the Trash", symbol: "exclamationmark.triangle", style: .warning)
+                        }
                     }
                 }
             }
@@ -294,7 +320,10 @@ final class AppServices: ObservableObject {
             let local = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
             guard Self.version(remote, isNewerThan: local) else { return }
             DispatchQueue.main.async {
-                Toast.show("SnapBar \(tag) is out — right-click the menu icon → Check for Updates", symbol: "arrow.down.circle", tint: .blue)
+                self.availableUpdate = remote
+                Toast.show("SnapBar \(remote) is available", symbol: "arrow.down.circle", action: Toast.Action(title: "Download") {
+                    NSWorkspace.shared.open(Self.releasesURL)
+                })
             }
         }.resume()
     }
@@ -315,6 +344,31 @@ final class AppServices: ObservableObject {
         recents = []
     }
 
+    /// The standard About panel; version, build and copyright come from Info.plist.
+    func showAbout() {
+        let centered = NSMutableParagraphStyle()
+        centered.alignment = .center
+        let plain: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: centered,
+        ]
+        let credits = NSMutableAttributedString(string: "No account. No cloud. No analytics.\n", attributes: plain)
+        let links = [
+            ("Website", "https://ivanegerev.github.io/snapbar/"),
+            ("Support", "mailto:ivanegerev@icloud.com"),
+            ("Source", "https://github.com/ivanegerev/snapbar"),
+        ]
+        for (i, (title, link)) in links.enumerated() {
+            if i > 0 { credits.append(NSAttributedString(string: " · ", attributes: plain)) }
+            var attributes = plain
+            attributes[.link] = URL(string: link)
+            credits.append(NSAttributedString(string: title, attributes: attributes))
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "SnapBar", .credits: credits])
+    }
+
     // MARK: - Desktop icons (popular for clean recordings)
 
     func toggleDesktopIcons() {
@@ -330,7 +384,6 @@ final class AppServices: ObservableObject {
         }
         try? write.run()
         desktopIconsHidden = hide
-        Toast.show(hide ? "Desktop icons hidden" : "Desktop icons shown", symbol: hide ? "eye.slash" : "eye")
     }
 
     private static func readDesktopIconsHidden() -> Bool {
@@ -349,26 +402,39 @@ final class AppServices: ObservableObject {
 
     // MARK: - Pro gating
 
+    /// The first Pro use starts the trial; a locked feature opens the Pro window naming it.
     @discardableResult
-    func requirePro() -> Bool {
+    func requirePro(_ feature: ProFeature? = nil) -> Bool {
+        LicenseManager.shared.startTrialIfNeeded()
         if LicenseManager.shared.isPro { return true }
-        closePopover?()
-        UpgradeWindowController.shared.show()
+        UpgradeWindowController.shared.show(feature: feature)
         return false
     }
 
-    // MARK: - Thumbnails for the recents strip
+    // MARK: - Thumbnails for the Recent menu
 
+    private static func isMovie(_ url: URL) -> Bool { url.pathExtension.lowercased() == "mov" }
+
+    /// Movies get a poster frame, large enough for the floating thumbnail too.
     func thumbnail(for url: URL) -> NSImage? {
         if let cached = thumbCache[url] { return cached }
-        guard url.pathExtension.lowercased() != "mov",
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: 200,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let cg: CGImage?
+        if Self.isMovie(url) {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 600, height: 600)
+            cg = try? generator.copyCGImage(at: .zero, actualTime: nil)
+        } else if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 200,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+            ]
+            cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        } else {
+            cg = nil
+        }
+        guard let cg else { return nil }
         let image = NSImage(cgImage: cg, size: .zero)
         thumbCache[url] = image
         return image

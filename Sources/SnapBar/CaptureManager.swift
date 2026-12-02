@@ -11,6 +11,7 @@ final class CaptureManager {
     private(set) var recordingStartDate: Date?
     private var recordingProcess: Process?
     private var recordingURL: URL?
+    private var recordingSourceApp: String?
     private var stopSent = false
     private var stillInFlight = false
 
@@ -40,21 +41,46 @@ final class CaptureManager {
             try? FileManager.default.removeItem(at: probe)
             return true
         }
-        Toast.show("Can't save to \(saveFolderName) — choose another folder in Settings", symbol: "exclamationmark.triangle", tint: Brand.vermillion)
+        DispatchQueue.main.async { alertCantSave() }
         return false
     }
 
-    /// Our own thumbnail and toasts must not end up in the shot.
+    /// Blocking, so an alert with a way out instead of a toast.
+    static func alertCantSave() {
+        let alert = NSAlert()
+        alert.messageText = "SnapBar can't save to “\(FileManager.default.displayName(atPath: Prefs.saveDirURL.path))”."
+        alert.informativeText = "macOS didn't allow SnapBar to write there, or the folder is missing."
+        alert.addButton(withTitle: "Choose Folder…")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn { Prefs.chooseSaveFolder() }
+    }
+
+    /// The app the user was in. Status menus and Carbon hotkeys don't activate SnapBar.
+    private static func frontmostAppName() -> String? {
+        let app = NSWorkspace.shared.frontmostApplication
+        return app?.bundleIdentifier == Bundle.main.bundleIdentifier ? nil : app?.localizedName
+    }
+
+    /// Our own thumbnails and toasts must not end up in the shot.
     private static func clearOverlays() {
-        ThumbnailPanel.closeCurrent()
+        ThumbnailPanel.hideAllForCapture()
         Toast.hide()
     }
 
-    /// Tags, records and announces a file screencapture just wrote.
-    private static func didSave(_ url: URL) {
+    /// Thumbnails come back after a capture, even a cancelled one, but stay out of a running recording.
+    private func restoreOverlays() {
+        if !isRecording { ThumbnailPanel.restoreAfterCapture() }
+    }
+
+    /// Tags, records and announces a file screencapture just wrote. The first one starts the trial.
+    private static func didSave(_ url: URL, sourceApp: String?) {
         CaptureTag.mark(url)
         Recents.add(url)
-        NotificationCenter.default.post(name: AppServices.capturesChanged, object: url)
+        LicenseManager.shared.startTrialIfNeeded()
+        var info: [String: Any] = ["isNewCapture": true]
+        info["sourceApp"] = sourceApp
+        NotificationCenter.default.post(name: AppServices.capturesChanged, object: url, userInfo: info)
     }
 
     // MARK: - Stills
@@ -62,6 +88,7 @@ final class CaptureManager {
     func captureStill(_ kind: StillKind, delaySeconds: Int? = nil) {
         // A second press while screencapture is still running would share its file name.
         guard !stillInFlight, Self.ensureScreenPermission(), Self.ensureSaveDirWritable() else { return }
+        let sourceApp = Self.frontmostAppName()
         Self.clearOverlays()
         var args: [String] = []
         switch kind {
@@ -93,15 +120,16 @@ final class CaptureManager {
         proc.terminationHandler = { [weak self] _ in
             DispatchQueue.main.async {
                 self?.stillInFlight = false
+                self?.restoreOverlays()
                 let saved = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
                 guard let first = saved.first else {
                     // Interactive captures can be cancelled with Escape — that's
                     // normal. A missing file on a non-interactive capture isn't.
                     if kind == .screen {
                         if ScreenPermission.granted {
-                            Toast.show("Capture didn't save to \(Self.saveFolderName)", symbol: "exclamationmark.triangle", tint: Brand.vermillion)
+                            Toast.show("Capture didn't save to \(Self.saveFolderName)", symbol: "exclamationmark.triangle", style: .warning)
                         } else {
-                            Toast.show("Capture didn't complete — check Screen Recording permission", symbol: "exclamationmark.triangle", tint: .orange)
+                            Toast.show("Capture didn't complete — check Screen Recording permission", symbol: "exclamationmark.triangle", style: .warning)
                             PermissionWindowController.shared.show()
                         }
                     }
@@ -109,20 +137,22 @@ final class CaptureManager {
                 }
                 // Secondary displays go straight to recents; the primary shot
                 // drives the thumbnail/editor flow.
-                for extra in saved.dropFirst() { Self.didSave(extra) }
-                Self.didSave(first)
+                for extra in saved.dropFirst() { Self.didSave(extra, sourceApp: sourceApp) }
+                Self.didSave(first, sourceApp: sourceApp)
                 self?.finishStill(url: first)
             }
         }
         stillInFlight = true
-        do { try proc.run() } catch { stillInFlight = false }
+        do { try proc.run() } catch { stillInFlight = false; restoreOverlays() }
     }
 
+    /// With auto-redact on, AppServices copies once the private-info check is done.
     private func finishStill(url: URL) {
-        if Prefs.copyToClipboard, let image = NSImage(contentsOf: url) {
+        if Prefs.copyToClipboard, !AppServices.copyWaitsForCheck, let image = NSImage(contentsOf: url) {
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.writeObjects([image])
+            NotificationCenter.default.post(name: AppServices.captureCopied, object: url, userInfo: ["redactedCount": 0])
         }
         onCapture?(url)
     }
@@ -132,6 +162,7 @@ final class CaptureManager {
     func startRecording(_ kind: RecordingKind) {
         guard !isRecording else { return }
         guard Self.ensureScreenPermission(), Self.ensureSaveDirWritable() else { return }
+        let sourceApp = Self.frontmostAppName()
         Self.clearOverlays()
 
         var args = ["-v"]
@@ -149,26 +180,29 @@ final class CaptureManager {
                 // stopRecordingAndWait may already have finished this recording.
                 guard let self, self.recordingProcess === finished else { return }
                 self.resetRecordingState()
+                self.restoreOverlays()
                 guard FileManager.default.fileExists(atPath: url.path) else {
                     // Cancelling the interactive recording toolbar (Esc) is
                     // normal; only complain when permission is the culprit.
                     if !ScreenPermission.granted {
-                        Toast.show("Recording didn't save — Screen Recording permission is off", symbol: "exclamationmark.triangle", tint: .orange)
+                        Toast.show("Recording didn't save — Screen Recording permission is off", symbol: "exclamationmark.triangle", style: .warning)
                         PermissionWindowController.shared.show()
                     }
                     return
                 }
-                Self.didSave(url)
+                Self.didSave(url, sourceApp: sourceApp)
                 self.onCapture?(url)
             }
         }
         do {
             try proc.run()
         } catch {
+            restoreOverlays()
             return
         }
         recordingProcess = proc
         recordingURL = url
+        recordingSourceApp = sourceApp
         recordingStartDate = Date()
         isRecording = true
         onRecordingStateChange?()
@@ -187,11 +221,12 @@ final class CaptureManager {
     /// (no editor or thumbnail).
     func stopRecordingAndWait(timeout: TimeInterval = 5) {
         guard let proc = recordingProcess, let url = recordingURL else { return }
+        let sourceApp = recordingSourceApp
         stopRecording()
         let deadline = Date().addingTimeInterval(timeout)
         while proc.isRunning && Date() < deadline { usleep(20_000) }
         resetRecordingState()
-        if FileManager.default.fileExists(atPath: url.path) { Self.didSave(url) }
+        if FileManager.default.fileExists(atPath: url.path) { Self.didSave(url, sourceApp: sourceApp) }
     }
 
     private func resetRecordingState() {
@@ -199,6 +234,7 @@ final class CaptureManager {
         recordingStartDate = nil
         recordingProcess = nil
         recordingURL = nil
+        recordingSourceApp = nil
         stopSent = false
         onRecordingStateChange?()
     }

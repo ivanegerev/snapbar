@@ -1,5 +1,5 @@
-// Renders the SnapBar app icon — the "Contact Sheet" mark: viewfinder
-// crop-corner brackets and a vermillion keeper dot on a paper squircle.
+// Renders the SnapBar app icon: four crop-corner brackets around a dot
+// on a white squircle (Big Sur grid).
 // Usage: swift make-icon.swift <output.iconset>
 import AppKit
 
@@ -11,9 +11,9 @@ guard args.count == 2 else {
 let outDir = URL(fileURLWithPath: args[1], isDirectory: true)
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-let paper = NSColor(red: 0.949, green: 0.933, blue: 0.890, alpha: 1)
-let ink = NSColor(red: 0.102, green: 0.090, blue: 0.075, alpha: 1)
-let vermillion = NSColor(red: 0.882, green: 0.306, blue: 0.114, alpha: 1)
+let squircleFill = NSColor(deviceWhite: 1, alpha: 1)
+let brackets = NSColor(deviceRed: 0x1D / 255.0, green: 0x1D / 255.0, blue: 0x1F / 255.0, alpha: 1)
+let dot = NSColor(deviceRed: 0xFF / 255.0, green: 0x38 / 255.0, blue: 0x3C / 255.0, alpha: 1)
 
 func renderIcon(pixels: Int) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(
@@ -31,12 +31,12 @@ func renderIcon(pixels: Int) -> NSBitmapImageRep {
     let radius = rect.width * 0.225
     let squircle = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
-    paper.setFill()
+    squircleFill.setFill()
     squircle.fill()
 
-    // faint printed edge
-    ink.withAlphaComponent(0.12).setStroke()
-    squircle.lineWidth = max(1, s * 0.006)
+    // 1pt edge at 8% so the white squircle holds its shape on white backgrounds
+    NSColor(deviceWhite: 0, alpha: 0.08).setStroke()
+    squircle.lineWidth = max(1, s / 512)
     squircle.stroke()
 
     // Viewfinder brackets
@@ -44,7 +44,7 @@ func renderIcon(pixels: Int) -> NSBitmapImageRep {
     let arm = frame.width * 0.34
     let stroke = max(1.5, rect.width * 0.062)
 
-    ink.setStroke()
+    brackets.setStroke()
     let corners: [(CGPoint, CGPoint, CGPoint)] = [
         // (arm end A, corner, arm end B)
         (CGPoint(x: frame.minX, y: frame.maxY - arm), CGPoint(x: frame.minX, y: frame.maxY), CGPoint(x: frame.minX + arm, y: frame.maxY)),
@@ -63,9 +63,8 @@ func renderIcon(pixels: Int) -> NSBitmapImageRep {
         p.stroke()
     }
 
-    // The keeper dot
     let r = rect.width * 0.088
-    vermillion.setFill()
+    dot.setFill()
     NSBezierPath(ovalIn: NSRect(x: rect.midX - r, y: rect.midY - r, width: r * 2, height: r * 2)).fill()
 
     NSGraphicsContext.restoreGraphicsState()

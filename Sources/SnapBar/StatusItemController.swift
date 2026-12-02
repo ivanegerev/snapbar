@@ -1,15 +1,15 @@
 import AppKit
-import SwiftUI
 import Combine
 
-/// Owns the menu bar item. Left-click opens the SwiftUI popover, right-click
-/// shows a minimal context menu. While recording the icon turns into a red
-/// dot with a live elapsed timer.
-final class StatusItemController: NSObject {
+/// Owns the menu bar item and its one NSMenu, which left and right click both
+/// open. While recording the icon turns into a red dot with a live elapsed timer.
+final class StatusItemController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let services: AppServices
-    private let popover = NSPopover()
+    private let menu = NSMenu()
     private var recordingTimer: Timer?
+    /// The Stop Recording row of the last built menu, so the timer can update it while open.
+    private weak var stopItem: NSMenuItem?
     private var cancellables = Set<AnyCancellable>()
 
     init(services: AppServices) {
@@ -17,26 +17,9 @@ final class StatusItemController: NSObject {
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
-        let hosting = NSHostingController(rootView: MenuPopoverView().environmentObject(services))
-        hosting.sizingOptions = .preferredContentSize
-        popover.contentViewController = hosting
-        popover.behavior = .transient
-        popover.animates = true
-        // The popover is paper-themed; keep its chrome light regardless of system mode.
-        popover.appearance = NSAppearance(named: .aqua)
-
-        services.closePopover = { [weak self] in
-            self?.popover.performClose(nil)
-        }
-        services.popoverIsShown = { [weak self] in
-            self?.popover.isShown ?? false
-        }
-
-        if let button = statusItem.button {
-            button.target = self
-            button.action = #selector(handleClick)
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        }
+        menu.delegate = self
+        statusItem.menu = menu
+        statusItem.button?.setAccessibilityLabel("SnapBar")
         updateButton()
 
         services.$isRecording
@@ -46,72 +29,163 @@ final class StatusItemController: NSObject {
             .store(in: &cancellables)
     }
 
-    // MARK: - Clicks
+    // MARK: - Menu
 
-    @objc private func handleClick() {
-        guard let button = statusItem.button else { return }
-        if NSApp.currentEvent?.type == .rightMouseUp {
-            showContextMenu(from: button)
+    /// Rebuilt on every open, so shortcuts, recents and license state are always current.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        menu.addItem(actionItem(.captureArea))
+        menu.addItem(actionItem(.captureWindow))
+        menu.addItem(actionItem(.captureScreen))
+        let delayed = NSMenu()
+        for seconds in [3, 5, 10] {
+            delayed.addItem(item("\(seconds) Seconds") { [services] in services.captureScreen(after: seconds) })
+        }
+        menu.addItem(item("Capture Screen After Delay", symbol: "timer", submenu: delayed))
+        menu.addItem(.separator())
+
+        if services.capture.isRecording {
+            let stop = actionItem(.recordArea)
+            stop.title = "Stop Recording"
+            stop.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(paletteColors: [Brand.nsRecording]))
+            stopItem = stop
+            updateElapsed()
+            menu.addItem(stop)
         } else {
-            togglePopover(from: button)
+            let area = actionItem(.recordArea)
+            let screen = actionItem(.recordScreen)
+            // ⌥ swaps it in while its shortcut is Record Area's plus ⌥; rebound apart, it's a normal row.
+            screen.isAlternate = !area.keyEquivalent.isEmpty
+                && screen.keyEquivalent == area.keyEquivalent
+                && !area.keyEquivalentModifierMask.contains(.option)
+                && screen.keyEquivalentModifierMask == area.keyEquivalentModifierMask.union(.option)
+            menu.addItem(area)
+            menu.addItem(screen)
+        }
+        menu.addItem(.separator())
+
+        menu.addItem(actionItem(.copyText))
+        menu.addItem(actionItem(.pickColor))
+        menu.addItem(item("Edit Clipboard Image", symbol: "doc.on.clipboard") { [services] in services.annotateClipboardImage() })
+        menu.addItem(.separator())
+
+        menu.addItem(item("Recent", symbol: "clock", submenu: recentMenu()))
+        let search = actionItem(.searchCaptures)
+        search.title += "…"
+        menu.addItem(search)
+        menu.addItem(item("Open Captures Folder", symbol: "folder") { [services] in services.openSaveFolder() })
+        menu.addItem(.separator())
+
+        let license = LicenseManager.shared
+        if !license.hasLicense {
+            let pro = item("SnapBar Pro…") { UpgradeWindowController.shared.show() }
+            Self.setBadge(license.trialActive ? license.daysLeftText : "Trial ended", on: pro)
+            menu.addItem(pro)
+        }
+        menu.addItem(item("Settings…", key: ",") { SettingsWindowController.shared.show() })
+        menu.addItem(item("About SnapBar") { [services] in services.showAbout() })
+        let update = services.availableUpdate.map { "Update to SnapBar \($0)…" } ?? "Check for Updates…"
+        menu.addItem(item(update) { NSWorkspace.shared.open(AppServices.releasesURL) })
+        menu.addItem(item("Quit SnapBar", key: "q") { NSApp.terminate(nil) })
+    }
+
+    /// nil (a disabled Recent row) when there's nothing to list.
+    private func recentMenu() -> NSMenu? {
+        let urls = services.recents.prefix(8)
+        guard !urls.isEmpty else { return nil }
+        let recent = NSMenu()
+        recent.addItem(actionItem(.editLast))
+        recent.addItem(actionItem(.pinLast))
+        recent.addItem(.separator())
+        for url in urls {
+            let image = Self.menuThumbnail(services.thumbnail(for: url))
+            let copy = item(Self.recentTitle(for: url)) { [services] in services.copyImage(url) }
+            copy.image = image
+            let reveal = item("Show in Finder") { [services] in services.reveal(url) }
+            reveal.image = image
+            reveal.keyEquivalentModifierMask = .option
+            reveal.isAlternate = true
+            recent.addItem(copy)
+            recent.addItem(reveal)
+        }
+        recent.addItem(.separator())
+        recent.addItem(item("Clear Recents") { [services] in services.clearRecents() })
+        return recent
+    }
+
+    /// A row for an Action: its title, symbol and live global shortcut, which macOS draws as glyphs.
+    private func actionItem(_ action: Action) -> NSMenuItem {
+        let row = item(action.title, symbol: action.symbol) { action.run() }
+        if let shortcut = ShortcutStore.shortcut(for: action) {
+            row.keyEquivalent = shortcut.menuKeyEquivalent
+            row.keyEquivalentModifierMask = shortcut.menuModifierMask
+        }
+        // Shown during the trial too, so nobody is surprised when it ends.
+        if action.proFeature != nil && !LicenseManager.shared.hasLicense { Self.setBadge("Pro", on: row) }
+        return row
+    }
+
+    private func item(_ title: String, symbol: String? = nil, key: String = "", submenu: NSMenu? = nil,
+                      run: (() -> Void)? = nil) -> NSMenuItem {
+        let row = NSMenuItem(title: title, action: run == nil ? nil : #selector(chosen(_:)), keyEquivalent: key)
+        row.target = self
+        row.representedObject = run
+        // Alternates are told apart by their masks, so plain rows carry none.
+        row.keyEquivalentModifierMask = key.isEmpty ? [] : .command
+        if let symbol { row.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+        row.submenu = submenu
+        return row
+    }
+
+    /// Runs 0.15s after the choice, so the menu is gone before screencapture shoots.
+    @objc private func chosen(_ sender: NSMenuItem) {
+        guard let run = sender.representedObject as? () -> Void else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: run)
+    }
+
+    /// NSMenuItemBadge on macOS 14+, a title suffix on 13.
+    private static func setBadge(_ text: String, on row: NSMenuItem) {
+        if #available(macOS 14, *) {
+            row.badge = NSMenuItemBadge(string: text)
+        } else {
+            row.title += " (\(text))"
         }
     }
 
-    private func togglePopover(from button: NSStatusBarButton) {
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.doesRelativeDateFormatting = true
+        return formatter
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    /// "Slack · Today, 09:03": the source app from the index, then when it was taken.
+    private static func recentTitle(for url: URL) -> String {
+        let date = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
+        let when = "\(dayFormatter.string(from: date)), \(timeFormatter.string(from: date))"
+        guard let app = CaptureIndex.shared.entry(for: url)?.app else { return when }
+        return "\(app) · \(when)"
+    }
+
+    /// A 48×30pt aspect-fill crop with 4pt corners.
+    private static func menuThumbnail(_ source: NSImage?) -> NSImage? {
+        guard let source, source.size.width > 0, source.size.height > 0 else { return nil }
+        return NSImage(size: NSSize(width: 48, height: 30), flipped: false) { rect in
+            let scale = max(rect.width / source.size.width, rect.height / source.size.height)
+            let size = NSSize(width: source.size.width * scale, height: source.size.height * scale)
+            NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).addClip()
+            source.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
+                                   width: size.width, height: size.height))
+            return true
         }
-    }
-
-    private func showContextMenu(from button: NSStatusBarButton) {
-        let menu = NSMenu()
-        let about = NSMenuItem(title: "About SnapBar", action: #selector(openAbout), keyEquivalent: "")
-        about.target = self
-        menu.addItem(about)
-        menu.addItem(.separator())
-        let settings = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: "")
-        settings.target = self
-        menu.addItem(settings)
-        let upgrade = NSMenuItem(title: "SnapBar Pro…", action: #selector(openUpgrade), keyEquivalent: "")
-        upgrade.target = self
-        menu.addItem(upgrade)
-        menu.addItem(.separator())
-        let clipboard = NSMenuItem(title: "Annotate Clipboard Image", action: #selector(annotateClipboard), keyEquivalent: "")
-        clipboard.target = self
-        menu.addItem(clipboard)
-        let history = NSMenuItem(title: "Capture History…", action: #selector(openHistory), keyEquivalent: "")
-        history.target = self
-        menu.addItem(history)
-        menu.addItem(.separator())
-        let updates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
-        updates.target = self
-        menu.addItem(updates)
-        let site = NSMenuItem(title: "Visit Website", action: #selector(openWebsite), keyEquivalent: "")
-        site.target = self
-        menu.addItem(site)
-        menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Quit SnapBar", action: #selector(quit), keyEquivalent: "")
-        quit.target = self
-        menu.addItem(quit)
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
-    }
-
-    @objc private func openSettings() { SettingsWindowController.shared.show() }
-    @objc private func openUpgrade() { UpgradeWindowController.shared.show() }
-    @objc private func openAbout() { AboutWindowController.shared.show() }
-    @objc private func annotateClipboard() { services.annotateClipboardImage() }
-    @objc private func openHistory() { services.openHistory() }
-    @objc private func checkForUpdates() {
-        NSWorkspace.shared.open(URL(string: "https://github.com/ivanegerev/snapbar/releases/latest")!)
-    }
-    @objc private func openWebsite() {
-        NSWorkspace.shared.open(URL(string: "https://ivanegerev.github.io/snapbar/")!)
-    }
-    @objc private func quit() {
-        NSApp.terminate(nil)
     }
 
     // MARK: - Recording indicator
@@ -119,22 +193,21 @@ final class StatusItemController: NSObject {
     private func updateButton() {
         guard let button = statusItem.button else { return }
         if services.capture.isRecording {
-            button.image = NSImage(
-                systemSymbolName: "record.circle.fill",
-                accessibilityDescription: "SnapBar — recording"
-            )
-            button.contentTintColor = Brand.nsVermillion
+            button.image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: nil)
+            button.contentTintColor = Brand.nsRecording
             button.imagePosition = .imageLeft
+            button.font = .monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
         } else {
             button.image = Self.barIcon
             button.contentTintColor = nil
             button.title = ""
             button.imagePosition = .imageOnly
+            button.setAccessibilityValue(nil)
         }
     }
 
     /// The brand mark as a menu bar template image: crop-corner brackets + dot.
-    private static let barIcon: NSImage = {
+    static let barIcon: NSImage = {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: false) { _ in
             let frame = NSRect(x: 2, y: 2, width: 14, height: 14)
@@ -171,17 +244,33 @@ final class StatusItemController: NSObject {
         recordingTimer?.invalidate()
         recordingTimer = nil
         if services.capture.isRecording {
-            recordingTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                self?.updateElapsed()
-            }
-            recordingTimer?.tolerance = 0.2
+            // .common keeps it ticking while the menu is open.
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.updateElapsed() }
+            timer.tolerance = 0.2
+            RunLoop.main.add(timer, forMode: .common)
+            recordingTimer = timer
             updateElapsed()
         }
     }
 
+    private static let spokenDuration: DateComponentsFormatter = {
+        let formatter = DateComponentsFormatter()
+        formatter.unitsStyle = .full
+        formatter.allowedUnits = [.hour, .minute, .second]
+        return formatter
+    }()
+
     private func updateElapsed() {
         guard let start = services.capture.recordingStartDate, let button = statusItem.button else { return }
         let elapsed = Int(Date().timeIntervalSince(start))
-        button.title = String(format: " %d:%02d", elapsed / 60, elapsed % 60)
+        let time = String(format: "%d:%02d", elapsed / 60, elapsed % 60)
+        button.title = " " + time
+        button.setAccessibilityValue("Recording, " + (Self.spokenDuration.string(from: TimeInterval(elapsed)) ?? time))
+        if let stopItem {
+            stopItem.title = "Stop Recording  \(time)"
+            stopItem.attributedTitle = NSAttributedString(string: stopItem.title, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuFont(ofSize: 0).pointSize, weight: .regular),
+            ])
+        }
     }
 }

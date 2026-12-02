@@ -1,8 +1,9 @@
 import AppKit
 import Vision
 
-/// "Copy Text from Screen": select an area, OCR it with Vision, put the text on
-/// the clipboard. The capture goes to a temp file and is deleted immediately.
+/// "Copy Text from Screen": select an area, Vision reads it, and the result goes on
+/// the clipboard. A QR code or barcode wins over text; links are never opened on
+/// their own. The capture goes to a temp file and is deleted immediately.
 enum OCRManager {
     static func captureAndCopyText() {
         guard ScreenPermission.granted else {
@@ -15,9 +16,15 @@ enum OCRManager {
         proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
         proc.arguments = ["-i", "-x", "-t", "png", tmp.path]
         proc.terminationHandler = { _ in
-            DispatchQueue.main.async { recognize(tmp) }
+            DispatchQueue.main.async {
+                // Restoring mid-recording would put the thumbnails into the video.
+                if !AppServices.shared.capture.isRecording { ThumbnailPanel.restoreAfterCapture() }
+                recognize(tmp)
+            }
         }
-        try? proc.run()
+        ThumbnailPanel.hideAllForCapture()
+        Toast.hide()
+        do { try proc.run() } catch { if !AppServices.shared.capture.isRecording { ThumbnailPanel.restoreAfterCapture() } }
     }
 
     private static func recognize(_ url: URL) {
@@ -27,28 +34,43 @@ enum OCRManager {
         else { return }
         try? FileManager.default.removeItem(at: url)
 
-        let request = VNRecognizeTextRequest { req, _ in
-            let lines = (req.results as? [VNRecognizedTextObservation])?
-                .compactMap { $0.topCandidates(1).first?.string } ?? []
-            DispatchQueue.main.async {
-                guard !lines.isEmpty else {
-                    Toast.show("No text found in selection", symbol: "eye.slash", tint: .orange)
-                    return
-                }
-                let text = lines.joined(separator: "\n")
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(text, forType: .string)
-                Toast.show("Copied \(text.count) characters", symbol: "text.viewfinder")
-            }
-        }
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
+        let textRequest = VNRecognizeTextRequest()
+        textRequest.recognitionLevel = .accurate
+        textRequest.usesLanguageCorrection = true
         // Default is English-only; CJK otherwise comes back empty.
-        request.automaticallyDetectsLanguage = true
+        textRequest.automaticallyDetectsLanguage = true
+        let codeRequest = VNDetectBarcodesRequest()
 
         DispatchQueue.global(qos: .userInitiated).async {
-            try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
+            try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([textRequest, codeRequest])
+            let payload = codeRequest.results?.compactMap(\.payloadStringValue).first
+            let lines = textRequest.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+            DispatchQueue.main.async {
+                if let payload {
+                    copy(payload)
+                    if let link = URL(string: payload),
+                       let scheme = link.scheme?.lowercased(),
+                       ["http", "https"].contains(scheme) {
+                        Toast.show("Link copied", symbol: "qrcode", action: Toast.Action(title: "Open") {
+                            NSWorkspace.shared.open(link)
+                        })
+                    } else {
+                        Toast.show("Code contents copied", symbol: "qrcode")
+                    }
+                } else if !lines.isEmpty {
+                    let text = lines.joined(separator: "\n")
+                    copy(text)
+                    Toast.show("Copied \(text.count) characters", symbol: "text.viewfinder")
+                } else {
+                    Toast.show("No text or code found in the selection", symbol: "eye.slash", style: .warning)
+                }
+            }
         }
+    }
+
+    private static func copy(_ string: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(string, forType: .string)
     }
 }

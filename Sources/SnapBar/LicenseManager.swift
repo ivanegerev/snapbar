@@ -2,8 +2,8 @@ import Foundation
 import Combine
 import CryptoKit
 
-/// SnapBar Pro licensing: 7-day full trial from first launch, then a license key
-/// (one-time or subscription — both issue the same key format) unlocks Pro.
+/// SnapBar Pro licensing: a 7-day full trial from the first capture, then a
+/// license key ($19.99 once) unlocks Pro.
 ///
 /// Keys are `SNAP2-<base64url(id)>.<base64url(signature)>`: an Ed25519 signature
 /// over `keyDomain + id`, checked offline against the public key below, so the
@@ -20,9 +20,6 @@ final class LicenseManager: ObservableObject {
     @Published private(set) var licenseKey: String?
 
     private init() {
-        if UserDefaults.standard.object(forKey: Self.firstLaunchStore) == nil {
-            UserDefaults.standard.set(Date(), forKey: Self.firstLaunchStore)
-        }
         let stored = UserDefaults.standard.string(forKey: Self.keyStore)
         licenseKey = stored.flatMap { Self.isValidKey($0) || Self.isLegacyKey($0) ? $0 : nil }
     }
@@ -42,10 +39,13 @@ final class LicenseManager: ObservableObject {
     var isPro: Bool { hasLicense || trialActive }
 
     var statusLabel: String {
-        if hasLicense { return "Pro" }
-        if trialActive { return "Trial · \(trialDaysLeft)d left" }
+        if hasLicense { return "Pro is active on this Mac" }
+        if trialActive { return "Pro trial: \(daysLeftText)" }
         return "Free"
     }
+
+    /// "5 days left", "1 day left".
+    var daysLeftText: String { trialDaysLeft == 1 ? "1 day left" : "\(trialDaysLeft) days left" }
 
     @discardableResult
     func activate(_ raw: String) -> Bool {
@@ -60,6 +60,22 @@ final class LicenseManager: ObservableObject {
         UserDefaults.standard.removeObject(forKey: Self.keyStore)
         licenseKey = nil
     }
+
+    // MARK: - Trial and checkout
+
+    /// Until this is set, `trialDaysLeft` stays at the full length.
+    var trialStarted: Bool { UserDefaults.standard.object(forKey: Self.firstLaunchStore) != nil }
+
+    /// Called on the first saved capture and the first Pro use. Existing installs keep their date.
+    func startTrialIfNeeded() {
+        guard !trialStarted else { return }
+        objectWillChange.send()
+        UserDefaults.standard.set(Date(), forKey: Self.firstLaunchStore)
+    }
+
+    /// false hides Buy in the app until the live Stripe link exists.
+    static let checkoutLive = false
+    static let checkoutURL = URL(string: "https://ivanegerev.github.io/snapbar/buy.html")!
 
     // MARK: - Key validation
 
@@ -101,5 +117,45 @@ final class LicenseManager: ObservableObject {
         let values = cleaned.dropFirst(4).compactMap { ch in alphabet.firstIndex(of: ch) }
         guard values.count == 15 else { return false }
         return values.reduce(0, +) % 36 == 0
+    }
+}
+
+enum ProFeature: String, CaseIterable {
+    case search, pin, beautify, pixelate, gif, autoRedact
+
+    /// Reads as "<title> is part of SnapBar Pro."
+    var title: String {
+        switch self {
+        case .search: return "Searching captures"
+        case .pin: return "Pinning"
+        case .beautify: return "Beautify"
+        case .pixelate: return "Pixelate"
+        case .gif: return "GIF export"
+        case .autoRedact: return "Automatic redaction"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .search: return "magnifyingglass"
+        case .pin: return "pin"
+        case .beautify: return "photo.artframe"
+        case .pixelate: return "checkerboard.rectangle"
+        case .gif: return "photo.stack"
+        case .autoRedact: return "eye.slash"
+        }
+    }
+}
+
+/// Local use counts for the Pro window's usage line. Never leaves the Mac.
+enum Usage {
+    private static func key(_ feature: ProFeature) -> String { "usage.\(feature.rawValue)" }
+
+    static func bump(_ feature: ProFeature) {
+        UserDefaults.standard.set(count(feature) + 1, forKey: key(feature))
+    }
+
+    static func count(_ feature: ProFeature) -> Int {
+        UserDefaults.standard.integer(forKey: key(feature))
     }
 }

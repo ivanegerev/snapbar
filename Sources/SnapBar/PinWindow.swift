@@ -2,13 +2,15 @@ import AppKit
 import SwiftUI
 
 /// "Pin to screen": a screenshot floats above all windows as a reference.
-/// Drag anywhere to move, double-click (or the ✕ on hover) to close.
+/// Drag anywhere to move, double-click (or the ✕ on hover) to close, ⌥-scroll for opacity.
 final class PinWindow: NSPanel {
     private static var pins: [PinWindow] = []
 
+    private let image: NSImage
+
     static func show(_ url: URL) {
         guard let image = NSImage(contentsOf: url) else {
-            Toast.show("Only images can be pinned", symbol: "exclamationmark.triangle", tint: .orange)
+            Toast.show("Only images can be pinned", style: .warning)
             return
         }
         let pin = PinWindow(image: image, url: url)
@@ -17,6 +19,7 @@ final class PinWindow: NSPanel {
     }
 
     private init(image: NSImage, url: URL) {
+        self.image = image
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         var size = image.size
         let maxW = screen.width * 0.55
@@ -47,16 +50,49 @@ final class PinWindow: NSPanel {
         let root = PinView(
             image: image,
             onClose: { [weak self] in self?.closePin() },
-            onCopy: {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.writeObjects([image])
-                Toast.show("Image copied")
-            },
+            onCopy: { [weak self] in self?.copyImage() },
+            onEdit: { EditorWindowController.open(url) },
             onReveal: { NSWorkspace.shared.activateFileViewerSelecting([url]) },
             onOpacity: { [weak self] value in self?.animator().alphaValue = value }
         )
         contentView = NSHostingView(rootView: root)
+    }
+
+    // Becomes key on click (without activating SnapBar) so ⌘C, ⌘W and Esc reach it.
+    override var canBecomeKey: Bool { true }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isKeyWindow, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch event.charactersIgnoringModifiers {
+        case "c": copyImage()
+        case "w": closePin()
+        default: return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
+    override func cancelOperation(_ sender: Any?) { closePin() }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53 {
+            closePin()
+            return
+        }
+        if event.type == .scrollWheel, event.modifierFlags.contains(.option) {
+            let step = event.hasPreciseScrollingDeltas ? 0.005 : 0.05
+            alphaValue = min(max(alphaValue + event.scrollingDeltaY * step, 0.1), 1)
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    private func copyImage() {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([image])
+        Toast.show("Copied")
     }
 
     private func closePin() {
@@ -69,18 +105,24 @@ private struct PinView: View {
     let image: NSImage
     let onClose: () -> Void
     let onCopy: () -> Void
+    let onEdit: () -> Void
     let onReveal: () -> Void
     let onOpacity: (CGFloat) -> Void
 
     @State private var hovering = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
+        ZStack(alignment: .topLeading) {
             Image(nsImage: image)
                 .resizable()
                 .scaledToFit()
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator, lineWidth: 1))
+                .overlay {
+                    if contrast == .increased {
+                        RoundedRectangle(cornerRadius: 8).strokeBorder(.separator, lineWidth: 1)
+                    }
+                }
 
             if hovering {
                 Button(action: onClose) {
@@ -90,13 +132,16 @@ private struct PinView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(6)
+                .help("Close Pin (Esc)")
+                .accessibilityLabel("Close Pin")
             }
         }
         .onHover { hovering = $0 }
         .onTapGesture(count: 2, perform: onClose)
         .contextMenu {
             Button("Copy Image", action: onCopy)
-            Button("Reveal in Finder", action: onReveal)
+            Button("Edit…", action: onEdit)
+            Button("Show in Finder", action: onReveal)
             Menu("Opacity") {
                 Button("100%") { onOpacity(1.0) }
                 Button("75%") { onOpacity(0.75) }

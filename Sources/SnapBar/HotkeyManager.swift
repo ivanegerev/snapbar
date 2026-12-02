@@ -41,7 +41,9 @@ final class HotkeyManager {
     }
 
     /// keyCode is a kVK_* virtual key code; modifiers are Carbon masks (controlKey, shiftKey, ...).
-    func register(keyCode: Int, modifiers: Int, handler: @escaping Handler) {
+    /// Returns false when macOS refuses the combination, usually because another app holds it.
+    @discardableResult
+    func register(keyCode: Int, modifiers: Int, handler: @escaping Handler) -> Bool {
         let id = EventHotKeyID(signature: OSType(0x534E_4150) /* 'SNAP' */, id: nextID)
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(
@@ -52,9 +54,16 @@ final class HotkeyManager {
             0,
             &ref
         )
-        guard status == noErr else { return }
+        guard status == noErr else { return false }
         handlers[nextID] = handler
         refs.append(ref)
         nextID += 1
+        return true
+    }
+
+    func unregisterAll() {
+        for ref in refs { if let ref { UnregisterEventHotKey(ref) } }
+        refs.removeAll()
+        handlers.removeAll()
     }
 }

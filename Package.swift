@@ -8,6 +8,11 @@ let package = Package(
         .executableTarget(
             name: "SnapBar",
             path: "Sources/SnapBar"
-        )
+        ),
+        .testTarget(
+            name: "SnapBarTests",
+            dependencies: ["SnapBar"],
+            path: "Tests/SnapBarTests"
+        ),
     ]
 )

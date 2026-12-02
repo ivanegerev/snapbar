@@ -1,157 +1,155 @@
 import SwiftUI
 import AppKit
 
-/// One-time welcome window shown once permission is set up: the shortcut
-/// cheatsheet plus the two tricks people otherwise never find.
+/// Reopens the first-run window at the saved step after launch.
 final class WelcomeWindowController {
     static let shared = WelcomeWindowController()
-    private var window: NSWindow?
 
     func showIfNeeded() {
-        guard !Prefs.hasOnboarded, ScreenPermission.granted else { return }
-        Prefs.hasOnboarded = true
-        show()
+        _ = OnboardingWindowController.shared // finishes onboarding on the first capture, window or not
+        // A 1.x install that has the grant again needs no new-signature line later.
+        if Prefs.hasOnboarded && Prefs.onboardingStep == 0 { Prefs.onboardingStep = 4 }
+        // Step 3 is saved right before Quit & Reopen; 1.x users already have hasOnboarded.
+        guard ScreenPermission.granted, !Prefs.hasOnboarded || Prefs.onboardingStep == 3 else { return }
+        OnboardingWindowController.shared.show()
+    }
+}
+
+/// The one first-run window: Screen Recording, reopen, first capture.
+/// It closes itself on the first capture and the thumbnail takes over.
+final class OnboardingWindowController {
+    static let shared = OnboardingWindowController()
+    private var window: NSWindow?
+    private var closeObserver: NSObjectProtocol?
+    /// A grant seen while running still needs a reopen before captures work.
+    private var sawDenied = false
+
+    private init() {
+        // Lives for the app's lifetime: a first capture taken after closing the window still counts.
+        NotificationCenter.default.addObserver(
+            forName: AppServices.capturesChanged, object: nil, queue: .main
+        ) { [weak self] note in
+            guard note.userInfo?["isNewCapture"] as? Bool == true,
+                  !Prefs.hasOnboarded || Prefs.onboardingStep != 4 else { return }
+            self?.finish()
+        }
     }
 
     func show() {
+        if !ScreenPermission.granted { sawDenied = true }
         if window == nil {
-            let hosting = NSHostingController(rootView: WelcomeView())
+            let hosting = NSHostingController(rootView: OnboardingView(reopenNeeded: sawDenied))
             let win = NSWindow(contentViewController: hosting)
             win.title = "Welcome to SnapBar"
             win.styleMask = [.titled, .closable]
             win.isReleasedWhenClosed = false
             win.center()
             window = win
+            closeObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification, object: win, queue: .main
+            ) { [weak self] _ in
+                // Drop the window once AppKit is done closing it, so the view's
+                // 1 Hz timer goes with it instead of polling for the app's lifetime.
+                DispatchQueue.main.async {
+                    guard let self, self.window?.isVisible == false else { return }
+                    if let o = self.closeObserver { NotificationCenter.default.removeObserver(o) }
+                    self.closeObserver = nil
+                    self.window = nil
+                }
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
 
-    func close() { window?.close() }
+    func finish() {
+        Prefs.hasOnboarded = true
+        Prefs.onboardingStep = 4
+        window?.close()
+    }
 }
 
-private struct WelcomeView: View {
-    private let shortcuts: [(String, String)] = [
-        ("⌃⇧4", "Capture area"),
-        ("⌃⇧6", "Capture window"),
-        ("⌃⇧3", "Capture full screen"),
-        ("⌃⇧5", "Record / stop recording"),
-        ("⌃⇧2", "Copy text (OCR)"),
-        ("⌃⇧C", "Pick color from screen"),
-        ("⌃⇧P", "Pin last screenshot"),
-        ("⌃⇧E", "Annotate last screenshot"),
-        ("⌃⇧H", "Capture history"),
-    ]
+private struct OnboardingView: View {
+    let reopenNeeded: Bool
+    @State private var granted = ScreenPermission.granted
+    /// 1.x installs lose the grant because 2.0 is the first Developer ID build.
+    private let newSignature = Prefs.hasOnboarded && Prefs.onboardingStep == 0
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var step: Int { !granted ? 1 : reopenNeeded ? 2 : 3 }
+
+    private var screenshotDetail: String {
+        let start = ShortcutStore.shortcut(for: .captureArea).map { "Press \($0.displayString) and drag over anything." }
+            ?? "Click Take a Screenshot and drag over anything."
+        return start + " It's copied, ready to paste. You can change shortcuts in Settings."
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            VStack(spacing: 16) {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(alignment: .top, spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .frame(width: 48, height: 48)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
-                    label("THE SHORTCUTS")
-                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
-                        ForEach(0..<((shortcuts.count + 2) / 3), id: \.self) { row in
-                            GridRow {
-                                ForEach(0..<3, id: \.self) { col in
-                                    let idx = row * 3 + col
-                                    if idx < shortcuts.count {
-                                        shortcutChip(shortcuts[idx].0, shortcuts[idx].1)
-                                    } else {
-                                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-                                    }
-                                }
-                            }
+                    Text("SnapBar takes screenshots and screen recordings from your menu bar.")
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Text("It lives here:")
+                        Image(nsImage: StatusItemController.barIcon)
+                            .renderingMode(.template)
+                            .resizable()
+                            .frame(width: 18, height: 18)
+                            .accessibilityLabel("SnapBar menu bar icon")
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 16) {
+                row(1, "Allow Screen Recording",
+                    (newSignature && !granted ? "SnapBar 2 has a new signature, so macOS asks for Screen Recording again.\n" : "")
+                        + "macOS asks once. SnapBar uses the same capture engine as ⇧⌘5.") {
+                    Button("Open System Settings") {
+                        ScreenPermission.request()
+                        // The system prompt only appears once; the
+                        // reliable path is System Settings.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            if !ScreenPermission.granted { ScreenPermission.openSystemSettings() }
                         }
                     }
                 }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    label("TWO TRICKS WORTH KNOWING")
-                    tip("hand.draw", "Drag the floating thumbnail (or any frame in Recent) straight into Slack, Mail, or Figma.")
-                    tip("cursorarrow.click.2", "Right-click anything in Recent or History for annotate, pin, copy, and trash.")
-                }
-
-                HStack(spacing: 10) {
-                    Button {
-                        WelcomeWindowController.shared.close()
-                        AppServices.shared.captureArea()
-                    } label: {
-                        Text("TAKE YOUR FIRST SHOT  ⌃⇧4")
-                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                            .tracking(0.8)
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 2).fill(Brand.vermillion))
-                            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Brand.ink, lineWidth: 1))
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button("Open Settings") {
-                        SettingsWindowController.shared.show()
+                row(2, "Quit & Reopen SnapBar", "macOS applies the permission after SnapBar reopens.") {
+                    Button("Quit & Reopen") {
+                        Prefs.onboardingStep = 3
+                        ScreenPermission.relaunch()
                     }
                 }
+                row(3, "Take a screenshot", screenshotDetail) {
+                    Button("Take a Screenshot") { Action.captureArea.run() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
             }
-            .padding(22)
         }
-        .frame(width: 560)
-        .background(Brand.paper)
-        .environment(\.colorScheme, .light)
+        .padding(20)
+        .frame(width: 520, alignment: .leading)
+        .onReceive(timer) { _ in granted = ScreenPermission.granted }
     }
 
-    private var header: some View {
-        VStack(spacing: 8) {
-            ZStack {
-                Image(systemName: "viewfinder")
-                    .font(.system(size: 30, weight: .regular))
-                    .foregroundStyle(Brand.paper)
-                Circle().fill(Brand.vermillion).frame(width: 9, height: 9)
+    private func row<B: View>(_ n: Int, _ title: String, _ detail: String, @ViewBuilder button: () -> B) -> some View {
+        let done = n < step
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(done ? Color(nsColor: .systemGreen) : Color(nsColor: .tertiaryLabelColor))
+                .accessibilityLabel(done ? "Done" : "Not done")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Loaded and ready.")
-                .font(.system(size: 22, weight: .semibold, design: .serif))
-                .foregroundStyle(Brand.paper)
-            Text("SNAPBAR LIVES IN YOUR MENU BAR, TOP RIGHT")
-                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                .tracking(1.2)
-                .foregroundStyle(Brand.paper.opacity(0.7))
+            Spacer(minLength: 12)
+            button().disabled(n != step)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
-        .background(Brand.ink)
-    }
-
-    private func label(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 9, weight: .semibold, design: .monospaced))
-            .tracking(1.4)
-            .foregroundStyle(Brand.graphite)
-    }
-
-    private func shortcutChip(_ keys: String, _ title: String) -> some View {
-        HStack(spacing: 6) {
-            Text(keys)
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .padding(.horizontal, 5).padding(.vertical, 2.5)
-                .background(RoundedRectangle(cornerRadius: 4).fill(Brand.cream))
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Brand.hairline, lineWidth: 1))
-            Text(title)
-                .font(.system(size: 11))
-                .foregroundStyle(Brand.ink)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func tip(_ symbol: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: symbol)
-                .font(.system(size: 12))
-                .foregroundStyle(Brand.vermillion)
-                .frame(width: 18)
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(Brand.ink)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
