@@ -29,7 +29,7 @@
     color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --page: #121212; --text: #F3F3F3; --muted: #A3A3A3; --rule: #2A2A2A; --button: #F3F3F3; --button-text: #121212; --bar-edge: #4A4A4A; }
+    :root { --page: #121212; --text: #F3F3F3; --muted: #A3A3A3; --rule: #2A2A2A; --button: #F3F3F3; --button-text: #121212; --bar-edge: #636363; }
   }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; }
@@ -124,10 +124,12 @@
     border: 1px solid var(--rule); border-radius: 10px; container-type: inline-size;
   }
   .shot { position: absolute; left: 0; top: 0; width: 148.57%; }
-  .shot span { position: absolute; --s: 2cqw; clip-path: polygon(var(--s) 0, 100% 0, 100% 100%, 0 100%); }
-  .hit { background: var(--chisel); mix-blend-mode: multiply; }
-  /* Opaque, so the bars baked into hero.png never show through; black and square, they match them. */
-  .found { display: none; background: var(--chisel); opacity: 0; }
+  .shot span { position: absolute; --s: 2cqw; }
+  .hit, .found::after { background: var(--chisel); clip-path: polygon(var(--s) 0, 100% 0, 100% 100%, 0 100%); }
+  .hit { mix-blend-mode: multiply; }
+  /* White like the window, so the bar baked into hero.png doesn't show past the swipe's slanted end. */
+  .found { display: none; background: #FFFFFF; box-shadow: 0 0 0 1px #FFFFFF; }
+  .found::after { content: ""; position: absolute; inset: 0; opacity: 0; }
   .js .found { display: block; }
 
   .readout { margin-top: 14px; text-align: left; color: var(--text); }
@@ -144,9 +146,9 @@
   .js .bar { background: var(--chisel); opacity: 0; box-shadow: none; clip-path: polygon(.55em 0, 100% 0, 100% 100%, 0 100%); }
 
   /* Found, then hidden: fade in yellow, hold, then square off to black. */
-  .js .found, .js .bar { transition: opacity 150ms linear, background-color 200ms ease-in-out, clip-path 200ms ease-in-out, box-shadow 200ms ease-in-out; }
-  .js .found.in, .js .bar.in { opacity: 1; }
-  .js .found.barred { background: var(--bar); clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+  .js .found::after, .js .bar { transition: opacity 150ms linear, background-color 200ms ease-in-out, clip-path 200ms ease-in-out, box-shadow 200ms ease-in-out; }
+  .js .found.in::after, .js .bar.in { opacity: 1; }
+  .js .found.barred::after { background: var(--bar); clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
   /* 1px past the box so the dark-mode edge isn't clipped away. */
   .js .bar.barred { background: var(--bar); box-shadow: 0 0 0 1px var(--bar-edge); clip-path: polygon(-1px -1px, calc(100% + 1px) -1px, calc(100% + 1px) calc(100% + 1px), -1px calc(100% + 1px)); }
 </style>
@@ -188,7 +190,7 @@
         </div>
       </div>
       <figcaption class="readout">
-        <p>Part of what SnapBar read · sample window, fake data · found “billing” · 3 items hidden</p>
+        <p>Part of what SnapBar read · fake sample data · found “billing” · 3 items hidden</p>
         <!-- The secrets are never in the HTML: each bar is sized to its character count. -->
 <pre>jamie@studio deploy % cat <mark class="swipe">billing</mark>.env
 # <mark class="swipe">Billing</mark> service, production
@@ -273,7 +275,7 @@ test_card: <span class="bar" style="--n:19" role="img" aria-label="hidden card n
       <source srcset="img/editor-dark.avif" type="image/avif" media="(prefers-color-scheme: dark)">
       <source srcset="img/editor.avif" type="image/avif">
       <source srcset="img/editor-dark.png" media="(prefers-color-scheme: dark)">
-      <img src="img/editor.png" width="1397" height="852" loading="lazy" alt="The markup editor with an arrow, numbered steps and one redaction bar.">
+      <img src="img/editor.png" width="1397" height="853" loading="lazy" alt="The markup editor with an arrow, numbered steps and one redaction bar.">
     </picture>
     <figcaption>The markup editor.</figcaption>
   </figure>
@@ -352,8 +354,8 @@ test_card: <span class="bar" style="--n:19" role="img" aria-label="hidden card n
   <h3>Can I use <kbd>⇧⌘4</kbd> instead of <kbd>⌃⇧4</kbd>?</h3>
   <p>Yes. Every shortcut can be changed in Settings › Shortcuts. To use <kbd>⇧⌘3</kbd>, <kbd>⇧⌘4</kbd> and <kbd>⇧⌘5</kbd>, first turn off the Screenshots shortcuts in System Settings › Keyboard › Keyboard Shortcuts.</p>
 
-  <h3>I bought Pro for SnapBar 1.</h3>
-  <p>Your key works in SnapBar 2.</p>
+  <h3>I already have SnapBar 1.</h3>
+  <p>Quit it, then drag the new SnapBar to Applications and choose Replace. Your Pro key, settings and captures stay.</p>
 </main>
 
 <footer class="site-footer">
@@ -376,7 +378,7 @@ test_card: <span class="bar" style="--n:19" role="img" aria-label="hidden card n
         b.classList.add("barred");
       })), 150 + 600);
     }, { threshold: 0.5 });
-    io.observe(capture);
+    io.observe(capture.querySelector(".crop"));
   })();
 </script>
 </body>

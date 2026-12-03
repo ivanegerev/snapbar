@@ -92,6 +92,8 @@ setTrialStart(daysAgo: 2)
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+// This binary has no bundle, so without this windows that show the app icon get a generic folder.
+app.applicationIconImage = NSImage(contentsOfFile: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/SnapBar.icns").standardizedFileURL.path)
 app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
 // Active, so title bars look the way a real capture shows them.
 app.activate(ignoringOtherApps: true)

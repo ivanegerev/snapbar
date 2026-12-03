@@ -59,7 +59,7 @@ site:
 | rule | #E4E4E7 | #2A2A2A | 1px lines |
 | button | #1B1B1B, white label | #F3F3F3, #121212 label | the one primary button |
 | chisel | #FFD400 | #FFD400 | only behind found words, and in the mark |
-| bar | #000000 | #000000 with a 1px #4A4A4A edge | redactions |
+| bar | #000000 | #000000 with a 1px #636363 edge | redactions |
 
 focus rings use the text colour. no blue, no red, no other colours.
 
@@ -107,7 +107,7 @@ there's one brand motion: found, then hidden.
   - h1 "Find it. Hide the secrets.", with the lead, the download button and the proof line.
   - next to it, a crop of hero.png with the readout under it.
 - **readout:**
-  - a meta line in system-ui ("Part of what SnapBar read · sample window, fake data · …").
+  - a meta line in system-ui ("Part of what SnapBar read · fake sample data · …").
   - then the lines snapbar read, in Intel One Mono. the search hit gets a yellow chisel swipe, and each secret is an empty black bar sized to its character count.
   - the secret text is never in the HTML.
 - **hero.png:** a sample text window with fake data. the key is an `sk_test_` one, never `sk_live_`. to remake it:
@@ -115,7 +115,8 @@ there's one brand motion: found, then hidden.
   2. copy `<out>/app-light/hero.png` to `docs/img/hero.png`.
   3. run `scripts/snapshots.sh detect docs/img/hero.png --redact`. it burns the bars in with snapbar's own Redact and prints the bar boxes for the overlay spans in index.html.
 - **og.png:** `scripts/og.html` rendered by headless Chrome. the command is at the top of that file.
-- every image is a real capture.
+- every app screenshot is a real capture. og.png is a rendered card.
+- the site loads the AVIF before the PNG, so remake both: `sips -s format avif x.png --out x.avif`.
 
 ## rules
 
@@ -134,7 +135,7 @@ there's one brand motion: found, then hidden.
 ## don't
 
 - no paper, cream, manila or bone backgrounds. no grain or noise textures. no glow, gradients or coloured shadows.
-- no yellow text, yellow buttons, yellow section backgrounds or yellow on white without the tile.
+- no yellow text, yellow buttons, yellow section backgrounds or a logo swipe on white without its tile.
 - no crop-corner brackets or red dot anywhere. that logo is retired: it looked like the SF Symbol viewfinder, ScreenFloat and Capso.
 - no fonts beyond the two above. no Inter, Fraunces or IBM Plex Mono.
 - no serif or monospace in the app UI, except SF Mono for license keys.

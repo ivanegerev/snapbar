@@ -409,12 +409,12 @@ private final class ThumbnailModel: ObservableObject {
         if isMovie { return [duration, fileSize, copied ? "Copied" : nil].compactMap { $0 }.joined(separator: " · ") }
         if pending { return "Checking…" }
         if coach { return "Copied. Drag into any app, or click to edit." }
-        return [dimensions, copied ? "Copied" : "Saved to SnapBar"].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [dimensions, copied ? "Copied" : "Saved to \(Prefs.saveDirURL.lastPathComponent)"].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     var accessibilityLabel: String {
         if isMovie { return "Recording, \(caption)" }
-        let status = pending ? "checking" : copied ? "copied" : "saved to SnapBar"
+        let status = pending ? "checking" : copied ? "copied" : "saved to \(Prefs.saveDirURL.lastPathComponent)"
         guard let pixelSize else { return "Screenshot, \(status)" }
         return "Screenshot, \(pixelSize.width) by \(pixelSize.height) pixels, \(status)"
     }
