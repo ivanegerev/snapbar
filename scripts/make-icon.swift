@@ -1,5 +1,5 @@
-// Renders the SnapBar app icon: four crop-corner brackets around a dot
-// on a white squircle (Big Sur grid).
+// Renders the SnapBar app icon: one yellow chisel swipe on a graphite squircle
+// (Big Sur grid). Same geometry as docs/favicon.svg, on a 512 grid.
 // Usage: swift make-icon.swift <output.iconset>
 import AppKit
 
@@ -11,9 +11,11 @@ guard args.count == 2 else {
 let outDir = URL(fileURLWithPath: args[1], isDirectory: true)
 try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-let squircleFill = NSColor(deviceWhite: 1, alpha: 1)
-let brackets = NSColor(deviceRed: 0x1D / 255.0, green: 0x1D / 255.0, blue: 0x1F / 255.0, alpha: 1)
-let dot = NSColor(deviceRed: 0xFF / 255.0, green: 0x38 / 255.0, blue: 0x3C / 255.0, alpha: 1)
+let graphite = NSColor(deviceRed: 0x1B / 255.0, green: 0x1B / 255.0, blue: 0x1B / 255.0, alpha: 1)
+let chisel = NSColor(deviceRed: 0xFF / 255.0, green: 0xD4 / 255.0, blue: 0x00 / 255.0, alpha: 1)
+
+/// The swipe on the 512 grid, top-left origin: slanted left end (found), square right end (hidden).
+let swipe: [(CGFloat, CGFloat)] = [(192, 212), (408, 212), (408, 300), (104, 300)]
 
 func renderIcon(pixels: Int) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(
@@ -25,47 +27,28 @@ func renderIcon(pixels: Int) -> NSBitmapImageRep {
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 
     let s = CGFloat(pixels)
-    // macOS icon grid: content sits inside ~10% margins
-    let inset = s * 0.098
-    let rect = NSRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
+    let k = s / 512
+    // macOS icon grid: 10% margins, 22.5% corner radius
+    let rect = NSRect(x: 51.2 * k, y: 51.2 * k, width: 409.6 * k, height: 409.6 * k)
     let radius = rect.width * 0.225
-    let squircle = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    graphite.setFill()
+    NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
 
-    squircleFill.setFill()
-    squircle.fill()
+    // 8% white edge, inside the squircle, so it holds on dark wallpapers and the dark Dock
+    let lw = max(1, s / 512)
+    let edge = NSBezierPath(roundedRect: rect.insetBy(dx: lw / 2, dy: lw / 2), xRadius: radius - lw / 2, yRadius: radius - lw / 2)
+    NSColor(deviceWhite: 1, alpha: 0.08).setStroke()
+    edge.lineWidth = lw
+    edge.stroke()
 
-    // 1pt edge at 8% so the white squircle holds its shape on white backgrounds
-    NSColor(deviceWhite: 0, alpha: 0.08).setStroke()
-    squircle.lineWidth = max(1, s / 512)
-    squircle.stroke()
-
-    // Viewfinder brackets
-    let frame = rect.insetBy(dx: rect.width * 0.235, dy: rect.height * 0.235)
-    let arm = frame.width * 0.34
-    let stroke = max(1.5, rect.width * 0.062)
-
-    brackets.setStroke()
-    let corners: [(CGPoint, CGPoint, CGPoint)] = [
-        // (arm end A, corner, arm end B)
-        (CGPoint(x: frame.minX, y: frame.maxY - arm), CGPoint(x: frame.minX, y: frame.maxY), CGPoint(x: frame.minX + arm, y: frame.maxY)),
-        (CGPoint(x: frame.maxX - arm, y: frame.maxY), CGPoint(x: frame.maxX, y: frame.maxY), CGPoint(x: frame.maxX, y: frame.maxY - arm)),
-        (CGPoint(x: frame.maxX, y: frame.minY + arm), CGPoint(x: frame.maxX, y: frame.minY), CGPoint(x: frame.maxX - arm, y: frame.minY)),
-        (CGPoint(x: frame.minX + arm, y: frame.minY), CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.minX, y: frame.minY + arm)),
-    ]
-    for (a, corner, b) in corners {
-        let p = NSBezierPath()
-        p.move(to: a)
-        p.line(to: corner)
-        p.line(to: b)
-        p.lineWidth = stroke
-        p.lineCapStyle = .round
-        p.lineJoinStyle = .round
-        p.stroke()
+    let p = NSBezierPath()
+    for (i, (x, y)) in swipe.enumerated() {
+        let pt = NSPoint(x: x * k, y: s - y * k)
+        if i == 0 { p.move(to: pt) } else { p.line(to: pt) }
     }
-
-    let r = rect.width * 0.088
-    dot.setFill()
-    NSBezierPath(ovalIn: NSRect(x: rect.midX - r, y: rect.midY - r, width: r * 2, height: r * 2)).fill()
+    p.close()
+    chisel.setFill()
+    p.fill()
 
     NSGraphicsContext.restoreGraphicsState()
     return rep

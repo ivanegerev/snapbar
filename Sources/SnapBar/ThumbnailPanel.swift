@@ -546,7 +546,7 @@ private struct ThumbnailView: View {
     }
 }
 
-/// One private-info region: found-yellow, then on Redact a black bar 2pt larger on every side (§3 Motion).
+/// One private-info region: a found-yellow chisel swipe, then on Redact a square black bar 2pt larger on every side.
 private struct FoundBox: View {
     let box: CGRect
     let index: Int
@@ -560,7 +560,7 @@ private struct FoundBox: View {
         let rect = CGRect(x: box.minX * size.width, y: box.minY * size.height,
                           width: box.width * size.width, height: box.height * size.height)
             .insetBy(dx: barred ? -2 : 0, dy: barred ? -2 : 0)
-        RoundedRectangle(cornerRadius: 2)
+        Chisel(slant: barred ? 0 : 1)
             .fill(barred ? Brand.bar : Brand.found.opacity(0.6))
             .frame(width: rect.width, height: rect.height)
             .position(x: rect.midX, y: rect.midY)

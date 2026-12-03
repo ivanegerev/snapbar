@@ -6,50 +6,62 @@
 <title>SnapBar: find any screenshot by what's in it</title>
 <meta name="description" content="SnapBar is a screenshot and screen recording app for your Mac's menu bar. Search your screenshots by their words, and black out emails, keys and card numbers before you share. On your Mac, $19.99 once.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/familjen-grotesk-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/intel-one-mono-400.woff2" as="font" type="font/woff2" crossorigin>
 <meta property="og:title" content="SnapBar: find any screenshot by what's in it">
 <meta property="og:description" content="Search your screenshots by their words, and black out emails, keys and card numbers before you share. On your Mac, $19.99 once.">
 <meta property="og:image" content="https://ivanegerev.github.io/snapbar/og.png">
 <meta property="og:url" content="https://ivanegerev.github.io/snapbar/">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
+<script>
+  // Set before first paint so the hero boxes start hidden instead of flashing black.
+  if ("IntersectionObserver" in window && !matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("js");
+</script>
 <style>
+  @font-face {
+    font-family: "Familjen Grotesk"; font-style: normal; font-weight: 700; font-display: swap;
+    src: url(fonts/familjen-grotesk-700.woff2) format("woff2");
+  }
   :root {
-    --text: #1D1D1F; --secondary: #6E6E73; --rule: #E5E5EA; --bg: #FFFFFF;
-    --action: #0068DA; --dot: #FF383C; --found: #FFFF00; --bar: #000000; --bar-edge: transparent;
+    --page: #FFFFFF; --text: #141414; --muted: #5E5E63; --rule: #E4E4E7;
+    --button: #1B1B1B; --button-text: #FFFFFF; --chisel: #FFD400; --bar: #000000; --bar-edge: transparent;
     color-scheme: light dark;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --text: #F5F5F7; --secondary: #A1A1A6; --rule: #38383A; --bg: #1E1E1E; --dot: #FF4245; --bar-edge: #48484A; }
+    :root { --page: #121212; --text: #F3F3F3; --muted: #A3A3A3; --rule: #2A2A2A; --button: #F3F3F3; --button-text: #121212; --bar-edge: #4A4A4A; }
   }
   * { box-sizing: border-box; }
   html { -webkit-text-size-adjust: 100%; }
   body {
-    margin: 0; background: var(--bg); color: var(--text);
+    margin: 0; background: var(--page); color: var(--text);
     font: 17px/1.55 system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased; overflow-wrap: break-word;
   }
-  h1, h2, h3 { font-family: Charter, "Bitstream Charter", "Iowan Old Style", Georgia, serif; margin: 0; }
-  h1 { font-weight: 400; font-size: 44px; line-height: 48px; margin: 56px 0 20px; }
-  h2 { font-weight: 700; font-size: 26px; line-height: 32px; margin: 64px 0 14px; }
-  h3 { font-weight: 700; font-size: 19px; line-height: 26px; margin: 32px 0 6px; }
+  h1, h2, h3, .wordmark { font-family: "Familjen Grotesk", system-ui, -apple-system, sans-serif; font-weight: 700; }
+  h1, h2, h3 { margin: 0; }
+  h1 { font-size: 60px; line-height: 60px; letter-spacing: -.02em; margin: 56px 0 20px; }
+  h2 { font-size: 28px; line-height: 32px; letter-spacing: -.01em; margin: 64px 0 14px; }
+  h3 { font-size: 20px; line-height: 26px; margin: 32px 0 6px; }
   p, ol, ul { margin: 0 0 16px; }
   ol, ul { padding-left: 24px; }
   li { margin: 0 0 8px; }
   a { color: var(--text); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
-  small, .small { font-size: 14px; line-height: 20px; color: var(--secondary); }
+  small, .small { font-size: 14px; line-height: 20px; color: var(--muted); }
   kbd, code, .key {
     font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .88em;
   }
   kbd { border: 1px solid var(--rule); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
-  :focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
   .site-header { border-bottom: 1px solid var(--rule); }
   .site-header .in {
-    max-width: 712px; margin: 0 auto; padding: 14px 16px;
+    max-width: 712px; margin: 0 auto; padding: 12px 16px;
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px;
   }
-  .wordmark { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 17px; text-decoration: none; }
-  .wordmark svg { display: block; flex: none; }
+  .wordmark { display: flex; align-items: center; gap: 9px; font-size: 19px; line-height: 28px; text-decoration: none; }
+  /* The tile is graphite in both appearances; the bar edge keeps it from sinking into the dark page. */
+  .wordmark svg { display: block; flex: none; border-radius: 22.5%; box-shadow: 0 0 0 1px var(--bar-edge); }
   .site-header nav { display: flex; gap: 18px; font-size: 15px; }
   .site-header nav a { text-decoration: none; }
   .site-header nav a:hover { text-decoration: underline; }
@@ -61,58 +73,88 @@
   .lead { font-size: 19px; line-height: 1.5; }
   .button {
     display: inline-block; margin: 8px 0 12px; padding: 10px 18px; border: 0; border-radius: 8px;
-    background: var(--action); color: #FFFFFF; font: 600 16px/1.3 system-ui, -apple-system, sans-serif;
+    background: var(--button); color: var(--button-text); font: 600 16px/1.3 system-ui, -apple-system, sans-serif;
     text-decoration: none; cursor: pointer;
   }
 
   figure { margin-top: 28px; margin-bottom: 32px; }
   figure img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
-  figcaption { margin-top: 10px; font-size: 14px; line-height: 20px; color: var(--secondary); text-align: center; }
+  figcaption { margin-top: 10px; font-size: 14px; line-height: 20px; color: var(--muted); text-align: center; }
 
   table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 15px; line-height: 1.4; margin-bottom: 20px; }
   col.v { width: 72px; }
   th, td { border-bottom: 1px solid var(--rule); padding: 9px 0 9px 8px; text-align: left; vertical-align: top; overflow-wrap: normal; -webkit-hyphens: auto; hyphens: auto; }
   th:first-child, td:first-child { padding-left: 0; }
-  thead th { font-weight: 600; border-bottom-color: var(--secondary); }
+  thead th { font-weight: 600; border-bottom-color: var(--muted); }
 
   .site-footer {
     max-width: 712px; margin: 64px auto 0; padding: 20px 16px 40px; border-top: 1px solid var(--rule);
-    font-size: 14px; line-height: 20px; color: var(--secondary);
+    font-size: 14px; line-height: 20px; color: var(--muted);
   }
-  .site-footer a { color: var(--secondary); }
+  .site-footer a { color: var(--muted); }
 
   @media (max-width: 600px) {
-    h1 { font-size: 32px; line-height: 36px; margin-top: 36px; }
+    h1 { font-size: 38px; line-height: 40px; margin-top: 36px; }
     h2 { margin-top: 48px; }
     .site-header nav { gap: 14px; }
   }
-  /* The hero's found boxes: yellow, then the bar. */
-  .shot { position: relative; max-width: 100%; width: fit-content; margin: 0 auto; line-height: 0; }
-  .found {
-    position: absolute; background: var(--found); mix-blend-mode: multiply;
-    transition: background-color 200ms ease-in-out, box-shadow 200ms ease-in-out, opacity 150ms linear;
+  @font-face {
+    font-family: "Intel One Mono"; font-style: normal; font-weight: 400; font-display: swap;
+    src: url(fonts/intel-one-mono-400.woff2) format("woff2");
   }
-  /* hero.png has no window shadow, so a white window needs an edge on the white page. */
-  .hero img { filter: drop-shadow(0 0 1px rgba(0, 0, 0, .4)); }
-  .js .found { opacity: 0; }
-  .js .found.in { opacity: 1; }
-  .found.barred { background: var(--bar); mix-blend-mode: normal; box-shadow: 0 0 0 clamp(0px, .2vw, 2px) var(--bar), 0 0 0 clamp(0px, .25vw, 3px) var(--bar-edge); }
-  @media (prefers-reduced-motion: reduce) {
-    .found { transition: none; opacity: 1; background: var(--bar); mix-blend-mode: normal; box-shadow: 0 0 0 clamp(0px, .2vw, 2px) var(--bar), 0 0 0 clamp(0px, .25vw, 3px) var(--bar-edge); }
+  .proof { font-size: 14px; line-height: 20px; color: var(--muted); }
+
+  /* Hero: text, then the capture with what SnapBar read under it. Two columns from 980px. */
+  main > .hero { margin-top: 56px; }
+  .hero h1 { margin-top: 0; }
+  .hero-capture { margin: 36px 0 0; }
+  @media (min-width: 980px) {
+    .site-header .in { max-width: 1112px; }
+    main > .hero {
+      max-width: 1080px; margin-top: 72px;
+      display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; align-items: start;
+    }
+    .hero-capture { margin: 6px 0 0; }
   }
-  .proof { font-size: 14px; line-height: 20px; color: var(--secondary); }
+  @media (max-width: 600px) { main > .hero { margin-top: 36px; } .readout pre { font-size: 12px; } }
+
+  /* The chisel: slanted left end = found, square = hidden. --s is about half the box height. */
+  .crop {
+    position: relative; aspect-ratio: 700 / 341; overflow: hidden;
+    border: 1px solid var(--rule); border-radius: 10px; container-type: inline-size;
+  }
+  .shot { position: absolute; left: 0; top: 0; width: 148.57%; }
+  .shot span { position: absolute; --s: 2cqw; clip-path: polygon(var(--s) 0, 100% 0, 100% 100%, 0 100%); }
+  .hit { background: var(--chisel); mix-blend-mode: multiply; }
+  /* Opaque, so the bars baked into hero.png never show through; black and square, they match them. */
+  .found { display: none; background: var(--chisel); opacity: 0; }
+  .js .found { display: block; }
+
+  .readout { margin-top: 14px; text-align: left; color: var(--text); }
+  .readout p { margin: 0 0 6px; font-size: 14px; line-height: 20px; color: var(--muted); }
+  .readout pre { margin: 0; font: 16px/1.75 "Intel One Mono", ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; }
+  mark.swipe {
+    color: #141414; background: var(--chisel); padding: 1px 4px 1px .55em;
+    clip-path: polygon(.55em 0, 100% 0, 100% 100%, 0 100%);
+  }
+  .bar {
+    display: inline-block; width: min(calc(var(--n) * 1ch), 100%); height: 1.15em; vertical-align: middle;
+    background: var(--bar); box-shadow: 0 0 0 1px var(--bar-edge);
+  }
+  .js .bar { background: var(--chisel); opacity: 0; box-shadow: none; clip-path: polygon(.55em 0, 100% 0, 100% 100%, 0 100%); }
+
+  /* Found, then hidden: fade in yellow, hold, then square off to black. */
+  .js .found, .js .bar { transition: opacity 150ms linear, background-color 200ms ease-in-out, clip-path 200ms ease-in-out, box-shadow 200ms ease-in-out; }
+  .js .found.in, .js .bar.in { opacity: 1; }
+  .js .found.barred { background: var(--bar); clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+  /* 1px past the box so the dark-mode edge isn't clipped away. */
+  .js .bar.barred { background: var(--bar); box-shadow: 0 0 0 1px var(--bar-edge); clip-path: polygon(-1px -1px, calc(100% + 1px) -1px, calc(100% + 1px) calc(100% + 1px), -1px calc(100% + 1px)); }
 </style>
 </head>
 <body>
 <header class="site-header"><div class="in">
   <a class="wordmark" href="./" aria-label="SnapBar home">
-    <svg width="22" height="22" viewBox="0 0 64 64" aria-hidden="true">
-      <g fill="none" stroke="currentColor" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M8 22 V14 a6 6 0 0 1 6-6 H22"/><path d="M42 8 H50 a6 6 0 0 1 6 6 V22"/>
-        <path d="M56 42 V50 a6 6 0 0 1-6 6 H42"/><path d="M22 56 H14 a6 6 0 0 1-6-6 V42"/>
-      </g>
-      <circle cx="32" cy="32" r="7.5" fill="var(--dot)"/>
-    </svg>
+    <svg width="28" height="28" viewBox="51.2 51.2 409.6 409.6" aria-hidden="true"><rect x="51.2" y="51.2" width="409.6" height="409.6" rx="92.16" fill="#1B1B1B"/><path d="M192 212H408V300H104Z" fill="#FFD400"/></svg>
     SnapBar
   </a>
   <nav aria-label="Site">
@@ -123,22 +165,39 @@
 </div></header>
 
 <main>
-  <h1>Find any screenshot by what's in it. Hide what shouldn't be seen.</h1>
-  <p class="lead">SnapBar is a screenshot and screen recording app for your Mac's menu bar. It reads each capture on your Mac, so you can search your screenshots by their words later, and it points out emails, keys and card numbers so you can black them out before you share.</p>
-  <p id="download"><a class="button" href="https://github.com/ivanegerev/snapbar/releases/latest/download/SnapBar.zip">Download for Mac</a></p>
-  <p class="proof">Uses Apple's own capture engine · about 2 MB · No account, no cloud · Pro is $19.99 once</p>
-
-  <figure class="wide hero">
-    <!-- One source in both appearances, so the detector boxes and the multiply blend line up with it. -->
-    <div class="shot">
-      <img src="img/hero.png" width="960" height="600" alt="A sample text window showing a fake API key, a fake email address and a fake card number, each found by SnapBar.">
-      <!-- Boxes from the snapshots detect mode for img/hero.png: left/top/width/height as % of the image, top-left origin. -->
-      <span class="found" aria-hidden="true" style="left:9.72%;top:23.61%;width:24.17%;height:4.4%"></span>
-      <span class="found" aria-hidden="true" style="left:15.94%;top:29.2%;width:49.27%;height:4.4%"></span>
-      <span class="found" aria-hidden="true" style="left:14.66%;top:34.64%;width:26.93%;height:4.4%"></span>
+  <section class="hero">
+    <div>
+      <h1>Find it.<br> Hide the secrets.</h1>
+      <p class="lead">SnapBar is a screenshot and screen recording app for your Mac's menu bar. It reads each capture once, on your Mac, so you can find any screenshot later by the words in it and black out the emails, keys and card numbers it spots before you share.</p>
+      <p id="download"><a class="button" href="https://github.com/ivanegerev/snapbar/releases/latest/download/SnapBar.zip">Download SnapBar</a></p>
+      <p class="proof">Uses Apple's own capture engine · about 2 MB · No account, no cloud · Pro is $19.99 once</p>
     </div>
-    <figcaption>A sample text window with fake data. The key, email and card number are where SnapBar's detector found them.</figcaption>
-  </figure>
+
+    <figure class="hero-capture">
+      <!-- One source in both appearances, so the boxes and the multiply blend line up with it. -->
+      <div class="crop">
+        <div class="shot">
+          <img src="img/hero.png" width="1920" height="1200" alt="A sample terminal window, deploy — zsh, with fake data. The email address, Stripe key and card number in it are blacked out.">
+          <!-- The search hits for "billing" inside the crop. Same units as the boxes below. -->
+          <span class="hit" aria-hidden="true" style="left:34.3%;top:14%;width:10.3%;height:4.4%"></span>
+          <span class="hit" aria-hidden="true" style="left:3.6%;top:20.5%;width:10.3%;height:4.4%"></span>
+          <!-- Boxes from the snapshots detect mode for img/hero.png: left/top/width/height as % of the image, top-left origin. -->
+          <span class="found" aria-hidden="true" style="left:9.56%;top:26.84%;width:24.47%;height:5.23%"></span>
+          <span class="found" aria-hidden="true" style="left:15.78%;top:33.37%;width:49.28%;height:5.6%"></span>
+          <span class="found" aria-hidden="true" style="left:14.27%;top:39.87%;width:28.23%;height:5.6%"></span>
+        </div>
+      </div>
+      <figcaption class="readout">
+        <p>Part of what SnapBar read · sample window, fake data · found “billing” · 3 items hidden</p>
+        <!-- The secrets are never in the HTML: each bar is sized to its character count. -->
+<pre>jamie@studio deploy % cat <mark class="swipe">billing</mark>.env
+# <mark class="swipe">Billing</mark> service, production
+owner: <span class="bar" style="--n:17" role="img" aria-label="hidden email address"></span>
+stripe_key: <span class="bar" style="--n:36" role="img" aria-label="hidden Stripe key"></span>
+test_card: <span class="bar" style="--n:19" role="img" aria-label="hidden card number"></span></pre>
+      </figcaption>
+    </figure>
+  </section>
 
   <h2 id="install">How do I install it?</h2>
   <ol>
@@ -302,22 +361,22 @@
 </footer>
 
 <script>
-  // Found, then hidden: once the capture is half in view, hold the yellow for 600ms, then bar each box.
+  // Found, then hidden: once the capture is half in view, hold the yellow for 600ms, then square off each box.
+  // The image box and the readout bar for the same secret move together.
   (() => {
-    const shot = document.querySelector(".hero .shot");
-    if (!shot || !("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const boxes = shot.querySelectorAll(".found");
-    document.documentElement.classList.add("js");
+    const capture = document.querySelector(".hero-capture");
+    if (!capture || !document.documentElement.classList.contains("js")) return;
+    const groups = [capture.querySelectorAll(".found"), capture.querySelectorAll(".bar")];
     const io = new IntersectionObserver(entries => {
       if (!entries.some(e => e.isIntersecting)) return;
       io.disconnect();
-      boxes.forEach(b => b.classList.add("in"));
-      setTimeout(() => boxes.forEach((b, i) => {
+      groups.forEach(g => g.forEach(b => b.classList.add("in")));
+      setTimeout(() => groups.forEach(g => g.forEach((b, i) => {
         b.style.transitionDelay = Math.min(i * 40, 400) + "ms";
         b.classList.add("barred");
-      }), 150 + 600);
+      })), 150 + 600);
     }, { threshold: 0.5 });
-    io.observe(shot);
+    io.observe(capture);
   })();
 </script>
 </body>

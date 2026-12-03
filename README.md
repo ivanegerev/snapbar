@@ -154,10 +154,10 @@ inside `Sources/SnapBar/`:
 | `SettingsWindow.swift` | settings tabs and launch at login (`SMAppService`) |
 | `Prefs.swift` | `UserDefaults`-backed preferences and recent captures |
 | `Toast.swift` | HUD notifications |
-| `Brand.swift` | the three brand colours: recording, found, bar |
+| `Brand.swift` | the three brand colours (recording, found, bar) and the chisel shape |
 
 ## design
 
-the brand is called the bar: text snapbar finds gets the macOS find highlight, and Redact snaps it into a solid black bar. everything else is plain macOS, system accent and system materials, light and dark. it's written up in [BRAND.md](BRAND.md), and `scripts/make-icon.swift` generates the app icon from the same mark.
+the brand is called chisel: one yellow highlighter swipe on a graphite tile, slanted where snapbar found a word and square where Redact hides it. in the app that shape only shows up on private info, and Redact squares it off into a solid black bar. everything else is plain macOS, system accent and system materials, light and dark. it's written up in [BRAND.md](BRAND.md), and `scripts/make-icon.swift` generates the app icon from the same mark.
 
 the source is on GitHub.

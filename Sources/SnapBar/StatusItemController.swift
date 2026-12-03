@@ -206,32 +206,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
-    /// The brand mark as a menu bar template image: crop-corner brackets + dot.
+    /// The brand mark as a menu bar template image: the chisel swipe, slanted left end, square right end.
     static let barIcon: NSImage = {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size, flipped: false) { _ in
-            let frame = NSRect(x: 2, y: 2, width: 14, height: 14)
-            let arm: CGFloat = 3.8
-            NSColor.black.setStroke()
-            let corners: [(CGPoint, CGPoint, CGPoint)] = [
-                (CGPoint(x: frame.minX, y: frame.maxY - arm), CGPoint(x: frame.minX, y: frame.maxY), CGPoint(x: frame.minX + arm, y: frame.maxY)),
-                (CGPoint(x: frame.maxX - arm, y: frame.maxY), CGPoint(x: frame.maxX, y: frame.maxY), CGPoint(x: frame.maxX, y: frame.maxY - arm)),
-                (CGPoint(x: frame.maxX, y: frame.minY + arm), CGPoint(x: frame.maxX, y: frame.minY), CGPoint(x: frame.maxX - arm, y: frame.minY)),
-                (CGPoint(x: frame.minX + arm, y: frame.minY), CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.minX, y: frame.minY + arm)),
-            ]
-            for (a, corner, b) in corners {
-                let p = NSBezierPath()
-                p.move(to: a)
-                p.line(to: corner)
-                p.line(to: b)
-                p.lineWidth = 1.6
-                p.lineCapStyle = .round
-                p.lineJoinStyle = .round
-                p.stroke()
-            }
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+            let p = NSBezierPath()
+            p.move(to: NSPoint(x: 9, y: 5))
+            p.line(to: NSPoint(x: 17, y: 5))
+            p.line(to: NSPoint(x: 17, y: 13))
+            p.line(to: NSPoint(x: 1, y: 13))
+            p.close()
             NSColor.black.setFill()
-            let r: CGFloat = 2.2
-            NSBezierPath(ovalIn: NSRect(x: frame.midX - r, y: frame.midY - r, width: r * 2, height: r * 2)).fill()
+            p.fill()
             return true
         }
         image.isTemplate = true

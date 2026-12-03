@@ -3,8 +3,9 @@
 # desktop and phone widths, for design review. Usage: scripts/snapshots.sh <out-dir>
 # Windows flash on screen for a second each while it runs.
 #
-# scripts/snapshots.sh detect <capture.png> prints, as JSON, the private-info boxes
+# scripts/snapshots.sh detect <capture.png> [--redact] prints, as JSON, the private-info boxes
 # SnapBar's own detector finds in a capture (percentages, top-left origin), for the site hero.
+# --redact burns the bars into the file with SnapBar's Redact and prints the bars instead.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -20,7 +21,7 @@ if ! swiftc -O -o "$BIN" $SOURCES "$ROOT/scripts/snapshots/main.swift" 2> "$FAKE
 fi
 
 if [ "${1:-}" = detect ]; then
-    CFFIXED_USER_HOME="$FAKE_HOME" "$BIN" detect "${2:?usage: scripts/snapshots.sh detect <capture.png>}"
+    CFFIXED_USER_HOME="$FAKE_HOME" "$BIN" detect "${2:?usage: scripts/snapshots.sh detect <capture.png> [--redact]}" ${3:+"$3"}
     exit 0
 fi
 

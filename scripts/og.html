@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!--
+  The 1200×630 social card, docs/og.png. Render from the repo root:
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --hide-scrollbars --force-device-scale-factor=1 --window-size=1200,630 --screenshot="$PWD/docs/og.png" "file://$PWD/scripts/og.html"
+  Then check it's exactly 1200×630: sips -g pixelWidth -g pixelHeight docs/og.png
+  The hit and box numbers are the same as the hero's in docs/index.html; keep them in sync when hero.png is remade.
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>SnapBar social card</title>
+<style>
+  @font-face { font-family: "Familjen Grotesk"; font-weight: 700; src: url(../docs/fonts/familjen-grotesk-700.woff2) format("woff2"); }
+  @font-face { font-family: "Intel One Mono"; font-weight: 400; src: url(../docs/fonts/intel-one-mono-400.woff2) format("woff2"); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: #FFFFFF; color: #141414; -webkit-font-smoothing: antialiased; }
+  .card { position: relative; width: 1200px; height: 630px; padding: 56px; display: grid; grid-template-columns: 560px 1fr; column-gap: 64px; align-items: center; }
+
+  .wordmark { display: flex; align-items: center; gap: 14px; font: 700 30px/44px "Familjen Grotesk", sans-serif; margin-bottom: 28px; }
+  .wordmark svg { display: block; }
+
+  .crop { position: relative; aspect-ratio: 700 / 341; overflow: hidden; border: 1px solid #E4E4E7; border-radius: 10px; container-type: inline-size; }
+  .shot { position: absolute; left: 0; top: 0; width: 148.57%; }
+  .shot img { display: block; width: 100%; height: auto; }
+  .shot span { position: absolute; }
+  .hit { background: #FFD400; mix-blend-mode: multiply; clip-path: polygon(2cqw 0, 100% 0, 100% 100%, 0 100%); }
+  .found { background: #000000; }
+
+  pre { margin: 20px 0 0; font: 16px/1.6 "Intel One Mono", monospace; white-space: pre-wrap; }
+  mark { color: #141414; background: #FFD400; padding: 1px 4px 1px .55em; clip-path: polygon(.55em 0, 100% 0, 100% 100%, 0 100%); }
+  .bar { display: inline-block; width: calc(var(--n) * 1ch); height: 1.15em; vertical-align: middle; background: #000000; }
+
+  h1 { margin: 0; font: 700 64px/64px "Familjen Grotesk", sans-serif; letter-spacing: -.02em; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div>
+    <div class="wordmark">
+      <svg width="44" height="44" viewBox="51.2 51.2 409.6 409.6" aria-hidden="true"><rect x="51.2" y="51.2" width="409.6" height="409.6" rx="92.16" fill="#1B1B1B"/><path d="M192 212H408V300H104Z" fill="#FFD400"/></svg>
+      SnapBar
+    </div>
+    <div class="crop">
+      <div class="shot">
+        <img src="../docs/img/hero.png" width="1920" height="1200" alt="">
+        <span class="hit" style="left:34.3%;top:14%;width:10.3%;height:4.4%"></span>
+        <span class="hit" style="left:3.6%;top:20.5%;width:10.3%;height:4.4%"></span>
+        <span class="found" style="left:9.56%;top:26.84%;width:24.47%;height:5.23%"></span>
+        <span class="found" style="left:15.78%;top:33.37%;width:49.28%;height:5.6%"></span>
+        <span class="found" style="left:14.27%;top:39.87%;width:28.23%;height:5.6%"></span>
+      </div>
+    </div>
+<pre>jamie@studio deploy % cat <mark>billing</mark>.env
+# <mark>Billing</mark> service, production
+owner: <span class="bar" style="--n:17"></span>
+stripe_key: <span class="bar" style="--n:36"></span>
+test_card: <span class="bar" style="--n:19"></span></pre>
+  </div>
+  <h1>Find it.<br>Hide the secrets.</h1>
+</div>
+</body>
+</html>

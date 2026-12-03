@@ -760,7 +760,7 @@ final class EditorModel: ObservableObject {
                 attr.draw(at: CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2))
             case .redact:
                 Brand.nsBar.setFill()
-                NSBezierPath(roundedRect: cvRect(a.rect), xRadius: 2, yRadius: 2).fill()
+                NSBezierPath(rect: cvRect(a.rect)).fill()
             case .pixelate:
                 guard let pix = pixelatedImage else { break }
                 let dest = cvRect(a.rect)
@@ -940,10 +940,10 @@ struct EditorView: View {
             }
             .allowsHitTesting(false)
 
-            // Hovering Redact N: what the bars will cover, in found-yellow.
+            // Hovering Redact N: what the bars will cover, as found-yellow chisel swipes.
             Canvas { ctx, _ in
                 for r in model.unresolvedPrivateRects {
-                    ctx.fill(Path(roundedRect: LandingBar.found(r.scaled(scale)), cornerRadius: 2), with: .color(Brand.found.opacity(0.6)))
+                    ctx.fill(Chisel(slant: 1).path(in: LandingBar.found(r.scaled(scale))), with: .color(Brand.found.opacity(0.6)))
                 }
             }
             .opacity(model.previewingPrivate ? 1 : 0)
@@ -1051,7 +1051,7 @@ struct EditorView: View {
                 at: c, anchor: .center
             )
         case .redact:
-            ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Brand.bar))
+            ctx.fill(Path(rect), with: .color(Brand.bar))
         case .pixelate:
             guard let pix = model.pixelatedImage else { break }
             var clipped = ctx
@@ -1139,7 +1139,7 @@ struct EditorView: View {
     }
 }
 
-/// One bar of the brand motion: the found-yellow box turns black and grows 2pt on every side.
+/// One bar of the brand motion: the found-yellow swipe squares off, turns black and grows 2pt on every side.
 private struct LandingBar: View {
     let rect: CGRect
     let delay: Double
@@ -1152,7 +1152,7 @@ private struct LandingBar: View {
 
     var body: some View {
         let r = landed ? rect : Self.found(rect)
-        RoundedRectangle(cornerRadius: 2)
+        Chisel(slant: landed ? 0 : 1)
             .fill(landed ? Brand.bar : Brand.found.opacity(0.6))
             .frame(width: r.width, height: r.height)
             .offset(x: r.minX, y: r.minY)

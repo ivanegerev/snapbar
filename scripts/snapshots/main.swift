@@ -1,5 +1,6 @@
 // Dev tool: renders every SnapBar surface to PNGs (light or dark) for design review.
-// `detect <png>` instead prints the private-info boxes SnapBar finds in a capture, for the site hero.
+// `detect <png> [--redact]` instead prints the private-info boxes SnapBar finds in a capture, for the site hero;
+// with --redact it also burns the bars into the file with SnapBar's own Redact and prints the bars instead.
 // Compiled together with the app sources (minus main.swift) by scripts/snapshots.sh, which
 // runs it under a throwaway CFFIXED_USER_HOME so the real index and settings stay untouched.
 import AppKit
@@ -30,7 +31,8 @@ func indexNow(_ url: URL, app: String? = nil, isNew: Bool = false) {
 
 // MARK: - detect <png>
 
-if args.count == 3 && args[1] == "detect" {
+if (args.count == 3 || args.count == 4) && args[1] == "detect" {
+    let burn = args.count == 4 && args[3] == "--redact"
     struct Box: Encodable { let kind: String; let x, y, w, h: Double }
     struct Detected: Encodable { let image: String; let width, height: Int; let items: [Box] }
 
@@ -46,8 +48,17 @@ if args.count == 3 && args[1] == "detect" {
     indexNow(url, isNew: true)
     // Percent of the image, top-left origin, two decimals: ready for absolutely positioned spans.
     func pct(_ v: CGFloat) -> Double { (Double(v) * 10000).rounded() / 100 }
-    let items = (CaptureIndex.shared.entry(for: url)?.privateItems ?? []).map {
-        Box(kind: $0.kind.rawValue, x: pct($0.box.minX), y: pct($0.box.minY), w: pct($0.box.width), h: pct($0.box.height))
+    let found = CaptureIndex.shared.entry(for: url)?.privateItems ?? []
+    let size = CGSize(width: width, height: height)
+    let items = found.map { item -> Box in
+        // The bar Redact draws is the text box padded; same proportions in pixels or points.
+        let r = burn ? EditorModel.redactionRect(for: item.box, in: size) : item.box
+        let b = burn ? CGRect(x: r.minX / size.width, y: r.minY / size.height, width: r.width / size.width, height: r.height / size.height) : r
+        return Box(kind: item.kind.rawValue, x: pct(b.minX), y: pct(b.minY), w: pct(b.width), h: pct(b.height))
+    }
+    if burn && !EditorModel.applyRedactions(to: url, items: found) {
+        fputs("couldn't redact \(url.path)\n", stderr)
+        exit(1)
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -59,7 +70,7 @@ if args.count == 3 && args[1] == "detect" {
 // MARK: - Snapshots
 
 guard args.count >= 2 else {
-    fputs("usage: snapshots <out-dir> [light|dark] | snapshots detect <png>\n", stderr)
+    fputs("usage: snapshots <out-dir> [light|dark] | snapshots detect <png> [--redact]\n", stderr)
     exit(1)
 }
 let out = URL(fileURLWithPath: args[1], isDirectory: true)
@@ -333,13 +344,13 @@ if !dark {
         let text = NSTextView(frame: w.contentLayoutRect)
         text.textContainerInset = NSSize(width: 14, height: 14)
         let spaced = NSMutableParagraphStyle()
-        spaced.lineSpacing = 9
+        spaced.lineSpacing = 16 // room for Redact's padding, so the bars stay separate
         text.defaultParagraphStyle = spaced
         text.font = .monospacedSystemFont(ofSize: 20, weight: .regular)
         text.textColor = .textColor
         text.backgroundColor = .textBackgroundColor
         // Split so secret scanners don't take the fake key in this file for a real one.
-        let key = "sk_" + "live_" + "51Hq8ZvT3nRk2WbX9cLm4PdYe7Ug"
+        let key = "sk_" + "test_" + "51Hq8ZvT3nRk2WbX9cLm4PdYe7Ug"
         text.string = """
         Last login: Wed Dec  2 09:14:07 on ttys002
         jamie@studio deploy % cat billing.env

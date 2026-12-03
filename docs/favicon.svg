@@ -1,20 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="51.2 51.2 409.6 409.6">
   <style>
-    .sq { fill: #FFFFFF; stroke: #000000; stroke-opacity: .08; }
-    .br { stroke: #1D1D1F; }
-    .dot { fill: #FF383C; }
+    .edge { fill: none; stroke: none; }
     @media (prefers-color-scheme: dark) {
-      .sq { fill: #1E1E1E; }
-      .br { stroke: #F5F5F7; }
-      .dot { fill: #FF4245; }
+      /* Graphite in both appearances; a faint edge keeps the tile off a dark tab bar. */
+      .edge { stroke: #FFFFFF; stroke-opacity: .14; }
     }
   </style>
-  <rect class="sq" x=".5" y=".5" width="63" height="63" rx="14.4"/>
-  <g class="br" fill="none" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M15 24 V18 a4 4 0 0 1 4-4 H25"/>
-    <path d="M39 14 H45 a4 4 0 0 1 4 4 V24"/>
-    <path d="M49 40 V46 a4 4 0 0 1-4 4 H39"/>
-    <path d="M25 50 H19 a4 4 0 0 1-4-4 V40"/>
-  </g>
-  <circle class="dot" cx="32" cy="32" r="5.8"/>
+  <rect x="51.2" y="51.2" width="409.6" height="409.6" rx="92.16" fill="#1B1B1B"/>
+  <rect class="edge" x="57.6" y="57.6" width="396.8" height="396.8" rx="85.76" stroke-width="12.8"/>
+  <path d="M192 212H408V300H104Z" fill="#FFD400"/>
 </svg>
